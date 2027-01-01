@@ -1,0 +1,163 @@
+# 10 tuning tasks. Look at these results as often as you like while changing prompts.
+# A case is one fresh copy of the project. Its steps run one after another in the same folder.
+# "exit" is 0 when it is left out. Trailing spaces and blank lines at the end are ignored.
+
+[[task]]
+id = "text-stats"
+prompt = """
+Read text from standard input and print three lines: "lines: N", "words: N" and "longest: WORD".
+Words are separated by whitespace. The longest word is the first one with the greatest length.
+If there are no words, print "longest: -". An empty input has 0 lines.
+"""
+cases = [
+  { stdin = "the quick brown\nfox jumps\n", stdout = "lines: 2\nwords: 5\nlongest: quick" },
+  { stdin = "", stdout = "lines: 0\nwords: 0\nlongest: -" },
+  { stdin = "one\n\nthree four", stdout = "lines: 3\nwords: 3\nlongest: three" },
+]
+
+[[task]]
+id = "temperature"
+prompt = """
+Convert temperatures. Usage: main.py VALUE FROM TO, where FROM and TO are C, F or K in upper or
+lower case. Print the result with two decimals and the target unit in upper case, like "37.00 C".
+If the temperature is below absolute zero (0 K), print "Below absolute zero" to standard error and
+exit with code 1. For an unknown unit, print "Unknown unit" to standard error and exit with code 2.
+VALUE can be negative.
+"""
+cases = [
+  { args = ["98.6", "F", "C"], stdout = "37.00 C" },
+  { args = ["-40", "c", "f"], stdout = "-40.00 F" },
+  { args = ["0", "K", "C"], stdout = "-273.15 C" },
+  { args = ["-300", "C", "K"], exit = 1 },
+  { args = ["10", "X", "C"], exit = 2 },
+]
+
+[[task]]
+id = "csv-total"
+prompt = """
+Usage: main.py FILE COLUMN. Read a CSV file with a header row and print the sum of the named column
+with two decimals. Skip rows where that cell is empty. Cells can be quoted and can contain commas as
+thousands separators, like "1,250.50". If the column doesn't exist, print "No such column: NAME" to
+standard error and exit with code 1.
+"""
+cases = [
+  { files = { "s.csv" = "item,price\npen,10\nbag,\"1,250.50\"\ncup,\n" }, args = ["s.csv", "price"], stdout = "1260.50" },
+  { files = { "s.csv" = "a,b\n1,2\n" }, args = ["s.csv", "c"], exit = 1 },
+  { files = { "s.csv" = "a,b\n" }, args = ["s.csv", "b"], stdout = "0.00" },
+]
+
+[[task]]
+id = "todo"
+prompt = """
+A to-do list that remembers its items between runs, in a file in the current folder.
+"main.py add TEXT" prints "Added N: TEXT", where N starts at 1 and is never reused.
+"main.py done N" marks an item as done and prints "Done N". If N doesn't exist, print "No item N"
+to standard error and exit with code 1.
+"main.py list" prints one line per item in the order added: "N [ ] TEXT", or "N [x] TEXT" when done.
+With no items it prints "Nothing to do".
+"main.py remove N" deletes an item and prints "Removed N", with the same error as done.
+"""
+cases = [
+  { steps = [
+    { args = ["list"], stdout = "Nothing to do" },
+    { args = ["add", "buy milk"], stdout = "Added 1: buy milk" },
+    { args = ["add", "call Ali"], stdout = "Added 2: call Ali" },
+    { args = ["done", "1"], stdout = "Done 1" },
+    { args = ["list"], stdout = "1 [x] buy milk\n2 [ ] call Ali" },
+  ] },
+  { steps = [
+    { args = ["add", "a"], stdout = "Added 1: a" },
+    { args = ["remove", "1"], stdout = "Removed 1" },
+    { args = ["add", "b"], stdout = "Added 2: b" },
+    { args = ["list"], stdout = "2 [ ] b" },
+    { args = ["done", "1"], exit = 1 },
+  ] },
+]
+
+[[task]]
+id = "roman"
+prompt = """
+Usage: main.py VALUE. If VALUE is a whole number from 1 to 3999, print it as a Roman numeral in upper
+case. If it is a correctly written Roman numeral (upper or lower case), print the number. Anything
+else, including badly formed numerals such as IIII or IC, prints "Invalid" to standard error and
+exits with code 1.
+"""
+cases = [
+  { args = ["1994"], stdout = "MCMXCIV" },
+  { args = ["xlii"], stdout = "42" },
+  { args = ["IIII"], exit = 1 },
+  { args = ["IC"], exit = 1 },
+  { args = ["4000"], exit = 1 },
+]
+
+[[task]]
+id = "flatten-json"
+prompt = """
+Read a JSON object from standard input and print it flattened, one "path = value" line per leaf, in
+the order the keys appear. Join object keys with a dot and write list positions in square brackets,
+like "user.tags[0]". Print values as JSON (strings in double quotes, true, null). Print an empty
+object as {} and an empty list as [].
+"""
+cases = [
+  { stdin = '{"user": {"name": "Sara", "tags": ["a", "b"]}, "ok": true}', stdout = "user.name = \"Sara\"\nuser.tags[0] = \"a\"\nuser.tags[1] = \"b\"\nok = true" },
+  { stdin = '{"a": {}, "b": [], "c": null}', stdout = "a = {}\nb = []\nc = null" },
+  { stdin = '{"m": [[1, 2], {"x": 3.5}]}', stdout = "m[0][0] = 1\nm[0][1] = 2\nm[1].x = 3.5" },
+]
+
+[[task]]
+id = "caesar"
+prompt = """
+Usage: main.py encode SHIFT or main.py decode SHIFT. Read text from standard input and write it with
+every letter A-Z and a-z moved SHIFT places along the alphabet (or back, for decode), wrapping around
+and keeping upper and lower case. Leave every other character as it is. SHIFT can be any whole number,
+including negative numbers and numbers above 26.
+"""
+cases = [
+  { args = ["encode", "3"], stdin = "Hello, xyz!", stdout = "Khoor, abc!" },
+  { args = ["decode", "29"], stdin = "Khoor, abc!", stdout = "Hello, xyz!" },
+  { args = ["encode", "-1"], stdin = "Abc é 1", stdout = "Zab é 1" },
+]
+
+[[task]]
+id = "unique-lines"
+prompt = """
+Read lines from standard input and print each distinct line once, in order of first appearance,
+ignoring differences in upper and lower case and spaces at the start and end. Print the first version
+seen, without the outer spaces, followed by a tab and how many times it appeared. Skip blank lines.
+"""
+cases = [
+  { stdin = "Apple\n banana \napple\nBANANA\nkiwi\n", stdout = "Apple\t2\nbanana\t2\nkiwi\t1" },
+  { stdin = "\n  \n", stdout = "" },
+  { stdin = "a b\na  b\nA B", stdout = "a b\t2\na  b\t1" },
+]
+
+[[task]]
+id = "date-difference"
+prompt = """
+Usage: main.py DATE1 DATE2, with dates as YYYY-MM-DD. Print "N days" for the number of days from the
+first date to the second, which is negative if the second is earlier. Use "1 day" and "-1 day" for
+one day. On a second line print the weekday of the second date in English, like "Monday". If a date is
+not valid, print "Invalid date: TEXT" to standard error and exit with code 1.
+"""
+cases = [
+  { args = ["2024-02-28", "2024-03-01"], stdout = "2 days\nFriday" },
+  { args = ["2025-01-02", "2025-01-01"], stdout = "-1 day\nWednesday" },
+  { args = ["2025-01-01", "2025-01-01"], stdout = "0 days\nWednesday" },
+  { args = ["2025-02-29", "2025-03-01"], exit = 1 },
+]
+
+[[task]]
+id = "brackets"
+prompt = """
+Read text from standard input and check that (), [] and {} are balanced and correctly nested. Ignore
+other characters, and ignore brackets inside double quotes. Print "ok" if all is well. Otherwise print
+"error at line L, column C" for the first problem, counting both from 1, and exit with code 1. The
+problem is a closing bracket that doesn't match, or, if the text ends too early, the most recently
+opened bracket that was never closed.
+"""
+cases = [
+  { stdin = "f(a[1], {b})\n", stdout = "ok" },
+  { stdin = "a(\n  b]\n)", stdout = "error at line 2, column 4", exit = 1 },
+  { stdin = "x(y[z]\n", stdout = "error at line 1, column 2", exit = 1 },
+  { stdin = "print(\")]}\")", stdout = "ok" },
+]
