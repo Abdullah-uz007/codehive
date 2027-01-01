@@ -1,10 +1,12 @@
 """Runs a generated project inside the sandbox container.
 
 Reads one JSON job from stdin and prints one JSON list of results to stdout.
-The project is mounted read-only at /src. Every case gets a fresh writable copy,
-so cases can't affect each other, while the steps inside one case share files.
+The project's files arrive inside the job, so no folder of the host is mounted. Every
+case gets a fresh copy, so cases can't affect each other, while the steps inside one
+case share files.
 
 Job: {"mode": "script" | "flask" | "streamlit", "entry": "main.py", "timeout": 10,
+      "project": {"main.py": "print(1)"},
       "cases": [{"files": {"in.txt": "..."}, "steps": [{"args": [], "stdin": ""}]}]}
 """
 import json
@@ -18,7 +20,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-SRC = Path("/src")
 WORK = Path("/work")
 OUT = Path("/tmp/codehive-out")
 MAX_OUTPUT = 20_000
@@ -32,6 +33,13 @@ for error in app.exception:
     print(error.message, *(error.stack_trace or []), sep="\\n", file=sys.stderr)
 sys.exit(1 if app.exception else 0)
 """
+
+
+def write_files(folder, files):
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="")
 
 
 def read_output(path):
@@ -114,11 +122,9 @@ def main():
     results = []
     for number, case in enumerate(job["cases"]):
         cwd = WORK / str(number)
-        shutil.copytree(SRC, cwd)
-        for name, text in case.get("files", {}).items():
-            path = cwd / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8", newline="")
+        cwd.mkdir()
+        write_files(cwd, job["project"])
+        write_files(cwd, case.get("files", {}))
         steps = []
         for step in case["steps"]:
             if job["mode"] == "flask":

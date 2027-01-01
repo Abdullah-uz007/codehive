@@ -10,8 +10,8 @@ the fix loop, so both numbers come from the same program. The fixer never sees t
 import argparse
 import hashlib
 import json
+import math
 import os
-import random
 import subprocess
 import sys
 import tempfile
@@ -151,15 +151,18 @@ def measure(task, strategy, run, sandbox, folder, prices, make_llm=LLM):
     return [first, record(True, passed, seconds, result)]
 
 
-def interval(records, draws=5000):
-    """95% bootstrap interval for the solve rate, drawing whole tasks because runs are related."""
-    by_task = {}
-    for r in records:
-        by_task.setdefault(r["task"], []).append(r["solved"])
-    rates = [sum(x) / len(x) for x in by_task.values()]
-    rng = random.Random(0)
-    means = sorted(sum(rng.choices(rates, k=len(rates))) / len(rates) for _ in range(draws))
-    return means[int(draws * 0.025)], means[int(draws * 0.975)]
+def interval(records):
+    """95% Wilson interval for the solve rate.
+
+    The sample size is the number of tasks, not runs: repeating a task is not new evidence
+    about other tasks.
+    """
+    n, z = len({r["task"] for r in records}), 1.96
+    rate = sum(r["solved"] for r in records) / len(records)
+    middle = rate + z * z / (2 * n)
+    spread = z * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n))
+    low, high = ((middle + side * spread) / (1 + z * z / n) for side in (-1, 1))
+    return max(0.0, low), min(1.0, high)
 
 
 def report(data):
@@ -264,6 +267,7 @@ def main():
     parser.add_argument("--price", type=float, nargs=2, metavar=("INPUT", "OUTPUT"))
     parser.add_argument("--report", type=Path, help="print the table of a saved results file")
     options = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")  # also when the output goes to a file on Windows
 
     if options.report:
         print(report(json.loads(options.report.read_text(encoding="utf-8"))))
@@ -279,6 +283,7 @@ def main():
     folder = HERE / "results"
     folder.mkdir(exist_ok=True)
     name = f"{data['meta']['started'].replace(':', '').replace('T', '-')}-{options.split}"
+    name += "-trial" if options.limit else ""
     (folder / f"{name}.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
     for problem in data["meta"]["problems"][:5]:
         print("PROBLEM", problem, file=sys.stderr)

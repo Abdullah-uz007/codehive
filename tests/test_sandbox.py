@@ -74,12 +74,12 @@ def test_no_secrets_from_this_computer(docker_sandbox, tmp_path, monkeypatch):
     assert "OPENAI" not in step["stdout"]
 
 
-def test_the_project_folder_and_the_system_are_read_only(docker_sandbox, tmp_path):
+def test_programs_change_neither_the_system_nor_the_project_folder(docker_sandbox, tmp_path):
     code = (
-        "for path in ('/src/main.py', '/harness/harness.py', '/etc/x', '/usr/x'):\n"
+        "for path in ('/harness/harness.py', '/etc/x', '/usr/x', '/var/tmp/x'):\n"
         "    try:\n        open(path, 'w'); print('WROTE', path)\n"
         "    except OSError: pass\n"
-        "open('mine.txt', 'w').write('ok'); print(open('mine.txt').read())"
+        "open('main.py', 'w').write('ok'); print(open('main.py').read())"
     )
     step = run(docker_sandbox, tmp_path, code)[0]
     assert step["stdout"] == "ok\n"
@@ -92,8 +92,7 @@ def test_runs_without_root(docker_sandbox, tmp_path):
 
 def test_memory_is_limited(docker_sandbox, tmp_path):
     step = run(docker_sandbox, tmp_path, "x = bytearray(900 * 1024 * 1024)\nprint(len(x))")[0]
-    assert step["exit_code"] != 0
-    assert step["stdout"] == ""
+    assert step["exit_code"] == -9 or "MemoryError" in step["stderr"]
 
 
 def test_processes_are_limited(docker_sandbox, tmp_path):
@@ -108,7 +107,14 @@ def test_processes_are_limited(docker_sandbox, tmp_path):
 def test_endless_output_cannot_flood_this_computer(docker_sandbox, tmp_path):
     step = run(docker_sandbox, tmp_path, "while True: print('x' * 1000)")[0]
     assert step["exit_code"] != 0
-    assert len(step["stdout"]) < 25_000
+    assert 10_000 < len(step["stdout"]) < 25_000
+
+
+def test_folders_and_special_characters_arrive_unchanged(docker_sandbox, tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "words.py").write_bytes("TEXT = 'é ک'\n".encode())
+    code = "from pkg.words import TEXT\nprint(TEXT)"
+    assert run(docker_sandbox, tmp_path, code)[0]["stdout"] == "é ک\n"
 
 
 # ---------------- cases and steps ----------------

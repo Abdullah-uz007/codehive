@@ -58,7 +58,8 @@ generated code directly on your computer.
 Generated code is untrusted, so it runs in a container with:
 
 - no network, and none of your environment variables or API keys
-- a read-only system and a read-only copy of the project, with 64 MB of temporary space
+- a read-only system, 64 MB of temporary space, and no folder of your computer attached: it gets a copy
+  of the project's files
 - 512 MB of memory, one CPU, 128 processes and a time limit
 - an ordinary user without extra privileges
 
@@ -97,7 +98,7 @@ python -m benchmark.run --split test --runs 3   # the final measurement
 
 Everything except `--verify` uses your OpenAI credit and stops at about $1 unless you change
 `--max-cost`. Each run saves its table, every generated program and every fix attempt in
-`benchmark/results/`.
+`benchmark/results/`. Runs with `--limit` are marked as trials, and Git ignores them.
 
 ## Where it falls short
 

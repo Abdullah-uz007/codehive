@@ -49,7 +49,7 @@ def test_the_report_counts_correctly():
         record("a", "agents", True, True), record("b", "agents", True, False),
     ]
     text = bench.report({"meta": meta, "records": records})
-    assert "| One prompt | 1/2 (50%) | 0% to 100% | 75% | $0.00100 | 3.0 s |" in text
+    assert "| One prompt | 1/2 (50%) | 9% to 91% | 75% | $0.00100 | 3.0 s |" in text
     assert "Never solved by any version: b." in text
     assert "Incomplete" not in text
     meta["problems"] = ["x"]
@@ -93,6 +93,13 @@ def test_both_measurements_come_from_the_same_program(docker_sandbox):
     json.dumps(data)
 
 
+def test_the_interval_stays_honest_with_few_tasks_and_ignores_repeats():
+    two = [record("a", "single", False, True), record("b", "single", False, True)]
+    low, high = bench.interval(two)
+    assert (round(low, 2), high) == (0.34, 1.0)
+    assert bench.interval(two * 3) == (low, high)
+
+
 @pytest.mark.docker
 def test_programs_that_do_nothing_solve_no_task(docker_sandbox, tmp_path):
     tasks = bench.load_tasks("dev") + bench.load_tasks("test")
@@ -100,6 +107,7 @@ def test_programs_that_do_nothing_solve_no_task(docker_sandbox, tmp_path):
     with ThreadPoolExecutor(4) as pool:
         passed = list(pool.map(lambda t: bench.grade(docker_sandbox, t, tmp_path), tasks))
     assert [t["id"] for t, n in zip(tasks, passed) if n == len(t["cases"])] == []
+    assert sum(passed) > 0  # blank answers are right in a few cases, so the programs did run
 
 
 def test_an_outage_stops_the_run_and_is_not_counted_as_a_failure():

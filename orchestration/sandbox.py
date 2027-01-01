@@ -57,13 +57,17 @@ class DockerSandbox:
 
     def run(self, project_dir, entry, cases, mode="script"):
         """Run every case and return, per case, a list with one result per step."""
-        job = {"mode": mode, "entry": entry, "timeout": self.timeout, "cases": cases}
+        root = Path(project_dir)
+        project = {
+            path.relative_to(root).as_posix(): path.read_bytes().decode("utf-8")
+            for path in sorted(root.rglob("*")) if path.is_file()
+        }
+        job = {
+            "mode": mode, "entry": entry, "timeout": self.timeout,
+            "project": project, "cases": cases,
+        }
         name = f"codehive-{uuid.uuid4().hex[:12]}"
-        command = [
-            "docker", "run", "--rm", "-i", "--name", name, *LIMITS,
-            "--mount", f"type=bind,source={Path(project_dir).resolve()},target=/src,readonly",
-            self.image,
-        ]
+        command = ["docker", "run", "--rm", "-i", "--name", name, *LIMITS, self.image]
         steps = sum(len(case["steps"]) for case in cases)
         try:
             done = subprocess.run(
