@@ -1,21 +1,31 @@
-from orchestration.controller import CodeHiveController, PROJECT_TYPES
+import sys
+
+from orchestration.controller import DEFAULT_TYPE, PROJECT_TYPES, CodeHiveController
 
 
-if __name__ == "__main__":
-    controller = CodeHiveController()
-
+def main():
     print("Project types:")
     for index, project_type in enumerate(PROJECT_TYPES, 1):
         print(f"{index}. {project_type}")
+    choice = input(f"Choose a project type [{DEFAULT_TYPE}]: ").strip()
+    valid = choice.isdecimal() and 1 <= int(choice) <= len(PROJECT_TYPES)
+    project_type = PROJECT_TYPES[int(choice) - 1] if valid else DEFAULT_TYPE
 
-    choice = input("Choose a project type [1]: ").strip() or "1"
+    request = input("What should it build? ").strip()
+    if not request:
+        sys.exit("Describe the project first.")
     try:
-        project_type = PROJECT_TYPES[int(choice) - 1]
-    except (ValueError, IndexError):
-        project_type = "General Python Project"
+        result = CodeHiveController().run(request, project_type)
+    except Exception as exc:
+        sys.exit(f"CodeHive stopped: {exc}")
 
-    user_input = input("Enter your request: ")
-    result = controller.run(user_input, project_type=project_type)
+    execution = result["execution"]
+    print(f"\nProject folder: {result['project_dir']}")
+    print(f"Check: {execution['status']} after {len(result['fix_attempts'])} fix attempt(s)")
+    if execution.get("error"):
+        print(execution["error"])
+    sys.exit(0 if execution["status"] == "passed" else 1)
 
-    print("\nGenerated project folder:\n")
-    print(result["project_dir"])
+
+if __name__ == "__main__":
+    main()
