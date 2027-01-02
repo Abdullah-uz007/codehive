@@ -1,6 +1,7 @@
 import json
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -293,6 +294,23 @@ def test_what_is_given_up_counts_as_not_solved_without_another_try(monkeypatch):
     assert "| One prompt + fixer + tests | 9/10 (90%) |" in text
     assert "| $0.00100 | 3.0 s |" in text  # averages of the nine programs that came
     assert f"{tasks[0]['id']} (One prompt): 1" in text
+
+
+def test_results_are_saved_even_while_another_program_reads_them(tmp_path, monkeypatch):
+    file = tmp_path / "results.json"
+    file.write_text("old", encoding="utf-8")
+    replace, refusals = Path.replace, [PermissionError("in use"), OSError(22, "Invalid argument")]
+
+    def refuse_twice(self, target):
+        if refusals:
+            raise refusals.pop()
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refuse_twice)
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: None)
+    assert bench.write_whole(file, "new") == file
+    assert file.read_text(encoding="utf-8") == "new"
+    assert list(tmp_path.iterdir()) == [file]
 
 
 def test_money_that_an_interrupted_run_spent_counts_for_the_limit(monkeypatch):

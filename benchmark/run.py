@@ -384,6 +384,21 @@ def report(data):
     return "\n".join(lines) + "\n"
 
 
+def write_whole(file, text):
+    """Replace a file in one step, so a crash leaves the old version or the new one, never half of it.
+
+    Windows refuses while another program, such as Git, reads the file. So this tries again for a while.
+    """
+    new = file.with_suffix(".tmp")
+    new.write_text(text, encoding="utf-8")
+    for _ in range(40):
+        try:
+            return new.replace(file)
+        except OSError:
+            time.sleep(0.25)
+    return new.replace(file)
+
+
 def git(*args):
     done = subprocess.run(
         ["git", *args], cwd=HERE, stdin=subprocess.DEVNULL, capture_output=True, text=True
@@ -552,8 +567,7 @@ def main():
         name += "-trial" if options.limit or options.tasks else ""
         file = HERE / "results" / f"{name}.json"
         file.parent.mkdir(exist_ok=True)
-        file.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        return file
+        return write_whole(file, json.dumps(data, indent=1))
 
     data = benchmark(tasks[: options.limit], options, sandbox, programs=programs, earlier=earlier, save=save)
     file = save(data)
