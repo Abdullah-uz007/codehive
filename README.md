@@ -147,7 +147,8 @@ programs, because three tries at one task are not three tasks.
 - **Five agents are not clearly better than one prompt.** They solved 67 programs instead of 66. By rule 4, one
   prompt with fixer and tests is the default.
 - **The tests help.** They led to the repair of 9 of 30 wrong programs after one prompt and of 12 of 35 after five
-  agents, and none of the 112 correct programs got worse. They double the cost and the time.
+  agents, and none of the 112 correct programs got worse. After one prompt, they double the cost and the time. After
+  five agents, they add about 70% to both.
 - **The fixer alone does little.** After its first round, every wrong program ran without an error, so there was
   nothing left for it to see.
 - **The tester is often wrong, and that is fine.** 147 of its 971 tests expected a wrong answer. The fixer rejected
