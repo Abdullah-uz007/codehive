@@ -1,482 +1,3608 @@
-# 30 held-out tasks. Run these only for the final measurement, and never change prompts because of
-# what you see here. The format is explained in dev.toml.
+# 30 held-out tasks: as hard as the ones in dev-hard.toml, and used for one final measurement.
+# The rules for it are in the README, and they were written down before the run.
+# Never change a prompt or any other part of the system because of what you see here.
+# The format is explained in dev.toml and dev-hard.toml.
 
+# ------------------------------------------------------------------------------------------------
 [[task]]
-id = "slab-bill"
+id = "bank-ledger"
 prompt = """
-Usage: main.py UNITS. Calculate an electricity bill. The first 100 units cost Rs 10 each, the next 100
-cost Rs 15 each and every unit above 200 costs Rs 25. Tax is 10% of the energy charge. A fixed fee of
-Rs 50 is added to every bill, without tax. Print three lines with two decimals: "Energy: X",
-"Tax: X" and "Total: X". If UNITS is not a whole number of 0 or more, print "Invalid units" to
-standard error and exit with code 1.
+Keep the accounts of a small bank. Read commands from standard input, one per line. Names and IDs are single words, amounts
+are positive whole rupees, and there are no blank lines.
+
+open NAME LIMIT: open an account with a balance of 0. LIMIT (0 or more) is how far the balance may go below zero.
+deposit NAME AMOUNT
+withdraw NAME AMOUNT
+transfer FROM TO AMOUNT: FROM also pays the bank a fee of 1% of AMOUNT, rounded up to whole rupees.
+hold NAME ID AMOUNT: reserve money of the account for a later payment.
+capture ID AMOUNT: pay AMOUNT from a hold. The hold ends, and what is left of it is free again.
+release ID: end a hold without a payment.
+show NAME: print "NAME BALANCE AVAILABLE". All other commands print nothing when they can be carried out.
+
+AVAILABLE is the balance plus the limit minus all open holds of the account. A withdrawal, a transfer including its fee and
+a new hold may not need more than what is available. A hold doesn't change the balance, and a capture lowers it.
+
+When a command can't be carried out, print "line N: MESSAGE", where N counts the input lines from 1, and change nothing. The
+messages, in the order in which they are checked:
+unknown account NAME (for a transfer first FROM, then TO)
+account NAME exists
+same account (for a transfer from an account to itself)
+unknown hold ID (also when that hold has ended)
+hold ID was used (by any earlier hold, open or ended)
+more than the hold (for a capture of more than the hold's amount)
+not enough money
+
+At the end print "fees: N", which is all transfer fees together.
 """
-cases = [
-  { args = ["250"], stdout = "Energy: 3750.00\nTax: 375.00\nTotal: 4175.00" },
-  { args = ["100"], stdout = "Energy: 1000.00\nTax: 100.00\nTotal: 1150.00" },
-  { args = ["201"], stdout = "Energy: 2525.00\nTax: 252.50\nTotal: 2827.50" },
-  { args = ["0"], stdout = "Energy: 0.00\nTax: 0.00\nTotal: 50.00" },
-  { args = ["-5"], exit = 1 },
+
+[[task.cases]]
+stdin = """
+open ali 0
+deposit ali 500
+withdraw ali 200
+show ali
+"""
+stdout = """
+ali 300 300
+fees: 0
+"""
+
+[[task.cases]]
+stdin = """
+open a 0
+open b 100
+deposit a 1000
+transfer a b 950
+show a
+show b
+transfer a b 41
+"""
+stdout = """
+a 40 40
+b 950 1050
+line 7: not enough money
+fees: 10
+"""
+
+[[task.cases]]
+stdin = """
+open a 0
+open b 0
+deposit a 40
+transfer a b 40
+transfer a b 39
+show a
+show b
+"""
+stdout = """
+line 4: not enough money
+a 0 0
+b 39 39
+fees: 1
+"""
+
+[[task.cases]]
+stdin = """
+open a 50
+deposit a 100
+hold a h1 120
+show a
+withdraw a 31
+withdraw a 30
+capture h1 80
+show a
+release h1
+hold a h1 10
+"""
+stdout = """
+a 100 30
+line 5: not enough money
+a -10 40
+line 9: unknown hold h1
+line 10: hold h1 was used
+fees: 0
+"""
+
+[[task.cases]]
+stdin = """
+open a 0
+deposit a 10
+hold a x 10
+capture x 11
+capture x 10
+capture x 10
+show a
+"""
+stdout = """
+line 4: more than the hold
+line 6: unknown hold x
+a 0 0
+fees: 0
+"""
+
+[[task.cases]]
+stdin = """
+open a 0
+open a 5
+transfer z y 5
+transfer a y 5
+transfer a a 5
+hold q h 5
+hold a h 5
+deposit a 5
+hold a h 5
+hold a h 5
+show a
+"""
+stdout = """
+line 2: account a exists
+line 3: unknown account z
+line 4: unknown account y
+line 5: same account
+line 6: unknown account q
+line 7: not enough money
+line 10: hold h was used
+a 5 0
+fees: 0
+"""
+
+[[task.cases]]
+stdin = """
+open a 1000
+open b 0
+transfer a b 100
+transfer a b 101
+transfer a b 200
+show a
+show b
+"""
+stdout = """
+a -406 594
+b 401 401
+fees: 5
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "seat-booking"
+prompt = """
+Book seats on one train. The first line of standard input has the names of the stations in travel order, separated by spaces.
+The second line is the number of seats, which are numbered from 1. Then there is one command per line:
+
+book ID FROM TO COUNT: book COUNT seats from station FROM to station TO.
+cancel ID
+seats FROM TO: print "FROM-TO free: N", the number of seats that are free on the whole way from FROM to TO.
+
+A seat can be sold more than once, for parts of the journey that don't overlap. A booking that ends at a station doesn't
+overlap with one that starts there. A booking gets the lowest numbered seats that are free on its whole way: print
+"ID: seats A B C" with the lowest number first. Nobody changes seats on the way, and nobody is moved later. If there aren't
+enough such seats, the booking goes to the end of the waiting list: print "ID: waiting". A new booking that fits gets its
+seats at once, even when others are waiting.
+
+cancel ends a booking, or takes it off the waiting list, and prints "ID: cancelled". When seats became free, go through the
+waiting list once, the oldest booking first. Every booking that now fits gets its seats, leaves the list and is printed as
+"ID: seats A B C". The others keep their place.
+
+Print "ID: error" and change nothing when a new booking uses the ID of a booking that has seats or is waiting, when a station
+doesn't exist or FROM isn't before TO, and when cancel gets an ID that has no seats and isn't waiting. The ID of a cancelled
+booking can be used again. The stations of a seats command are always correct.
+"""
+
+[[task.cases]]
+stdin = """
+A B C D
+2
+book x A C 1
+book y C D 1
+book z B D 1
+seats A B
+seats C D
+"""
+stdout = """
+x: seats 1
+y: seats 1
+z: seats 2
+A-B free: 1
+C-D free: 0
+"""
+
+[[task.cases]]
+stdin = """
+A B C
+2
+book a A C 2
+book b A B 1
+book c B C 2
+book d A B 1
+cancel a
+seats A B
+seats B C
+"""
+stdout = """
+a: seats 1 2
+b: waiting
+c: waiting
+d: waiting
+a: cancelled
+b: seats 1
+c: seats 1 2
+d: seats 2
+A-B free: 0
+B-C free: 0
+"""
+
+[[task.cases]]
+stdin = """
+A B C
+3
+book a A C 2
+book b A C 2
+book c A C 1
+book d A B 1
+cancel c
+cancel a
+"""
+stdout = """
+a: seats 1 2
+b: waiting
+c: seats 3
+d: waiting
+c: cancelled
+d: seats 3
+a: cancelled
+b: seats 1 2
+"""
+
+[[task.cases]]
+stdin = """
+Topi Swabi Mardan
+1
+book a Topi Topi 1
+book a Swabi Topi 1
+book a Topi Lahore 1
+book a Topi Mardan 1
+book a Topi Swabi 1
+cancel b
+book b Topi Swabi 1
+cancel b
+cancel b
+cancel a
+book a Swabi Mardan 1
+"""
+stdout = """
+a: error
+a: error
+a: error
+a: seats 1
+a: error
+b: error
+b: waiting
+b: cancelled
+b: error
+a: cancelled
+a: seats 1
+"""
+
+[[task.cases]]
+stdin = """
+A B
+2
+book g A B 3
+seats A B
+book h A B 1
+"""
+stdout = """
+g: waiting
+A-B free: 2
+h: seats 1
+"""
+
+[[task.cases]]
+stdin = """
+P Q R S T
+3
+book a P R 1
+book b Q S 1
+book c R T 2
+book d P Q 2
+seats P T
+seats Q R
+cancel b
+book e Q S 1
+"""
+stdout = """
+a: seats 1
+b: seats 2
+c: seats 1 3
+d: seats 2 3
+P-T free: 0
+Q-R free: 1
+b: cancelled
+e: seats 2
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "order-book"
+prompt = """
+Match the orders for one share on a small stock exchange. Read commands from standard input, one per line. Prices and
+quantities are positive whole numbers, and every new order has a new ID.
+
+buy ID QTY PRICE and sell ID QTY PRICE: a limit order. It trades at its own price or a better one. What is left stays in the
+book.
+buy ID QTY market and sell ID QTY market: trades at any price. What is left is dropped without a message.
+Both kinds can end with the word all, as in "buy b7 10 99 all" or "sell s2 5 market all". Such an order trades its whole
+quantity at once or does nothing at all. In the second case print "ID dropped". It never stays in the book.
+change ID QTY: set what is left of an order in the book to QTY. With the same or a lower quantity the order keeps its place.
+With a higher one it goes behind all other orders at its price. Print "ID changed".
+cancel ID: take an order out of the book and print "ID cancelled N", where N is the quantity that was left.
+book: print the book.
+
+change and cancel print "ID not found" when the order isn't in the book.
+
+A new order trades with the best price on the other side first, which is the lowest sell price or the highest buy price. At
+the same price the order that is first in line comes first, which is normally the oldest. The price of a trade is always the
+price of the order that was already in the book. Print every trade as "trade BUYER SELLER QTY PRICE" with the IDs of the buy
+order and the sell order.
+
+The book command prints one line for every price: first the sell orders as "sell PRICE QTY" and then the buy orders as
+"buy PRICE QTY", both from the highest price to the lowest. QTY is everything that is left at this price. Print "empty" when
+there are no orders.
+"""
+
+[[task.cases]]
+stdin = """
+sell s1 10 100
+sell s2 5 99
+buy b1 12 100
+book
+"""
+stdout = """
+trade b1 s2 5 99
+trade b1 s1 7 100
+sell 100 3
+"""
+
+[[task.cases]]
+stdin = """
+buy a 5 50
+buy b 5 50
+buy c 5 51
+sell x 12 50
+book
+"""
+stdout = """
+trade c x 5 51
+trade a x 5 50
+trade b x 2 50
+buy 50 3
+"""
+
+[[task.cases]]
+stdin = """
+sell s 5 10
+buy m 8 market
+book
+buy n 3 market
+sell t 4 20
+buy p 2 19
+book
+"""
+stdout = """
+trade m s 5 10
+empty
+sell 20 4
+buy 19 2
+"""
+
+[[task.cases]]
+stdin = """
+sell s1 5 10
+sell s2 5 11
+buy a 10 10 all
+buy b 10 11 all
+book
+sell c 3 5 all
+buy d 1 market all
+"""
+stdout = """
+a dropped
+trade b s1 5 10
+trade b s2 5 11
+empty
+c dropped
+d dropped
+"""
+
+[[task.cases]]
+stdin = """
+buy a 5 10
+buy b 5 10
+change a 3
+sell x 4 10
+change b 9
+buy c 1 10
+change b 10
+sell y 2 10
+change z 1
+book
+"""
+stdout = """
+a changed
+trade a x 3 10
+trade b x 1 10
+b changed
+b changed
+trade c y 1 10
+trade b y 1 10
+z not found
+buy 10 9
+"""
+
+[[task.cases]]
+stdin = """
+sell s 9 30
+buy b 4 30
+cancel s
+cancel s
+cancel b
+cancel q
+book
+"""
+stdout = """
+trade b s 4 30
+s cancelled 5
+s not found
+b not found
+q not found
+empty
+"""
+
+[[task.cases]]
+stdin = """
+buy a 1 5
+buy b 2 7
+sell c 3 9
+sell d 4 8
+buy e 3 5
+book
+sell f 20 5
+book
+"""
+stdout = """
+sell 9 3
+sell 8 4
+buy 7 2
+buy 5 4
+trade b f 2 7
+trade a f 1 5
+trade e f 3 5
+sell 9 3
+sell 8 4
+sell 5 14
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "fifo-stock"
+prompt = """
+Work out the value of a shop's stock and its profit with the first in, first out method. Read commands from standard input,
+one per line. Items are single words, quantities are positive whole numbers and prices have at most 2 decimals.
+
+buy ITEM QTY PRICE: units come in, bought at PRICE each.
+sell ITEM QTY PRICE: units are sold at PRICE each. The oldest units in stock go first.
+lose ITEM QTY: units are broken or stolen. The oldest units in stock go first.
+return ITEM QTY: a customer brings back units of the latest sale of ITEM and gets their price back. The units that left last
+in that sale come back first. They keep the cost they had and become the oldest units in stock again, in the order in which
+they had left. When all units of a sale have come back, the sale before it counts as the latest one.
+report: print the report.
+
+If sell or lose needs more units than there are in stock, print "line N: only M ITEM in stock". If return brings back more
+than what is still sold of the latest sale, or if there is none, print "line N: can't return QTY ITEM". N counts the input
+lines from 1. Such a command changes nothing.
+
+The report has one line for every item that was ever bought, sorted by name: "ITEM: U units, value V, profit P". U is the
+number of units in stock and V is what they cost. P is the price of all units sold and not returned, minus what these units
+cost, minus what all lost units cost. The last line is "total: value V, profit P" for all items together. Show V and P with
+2 decimals, and a loss with a minus sign.
+"""
+
+[[task.cases]]
+stdin = """
+buy pen 10 5
+buy pen 10 6.50
+sell pen 12 9
+report
+"""
+stdout = """
+pen: 8 units, value 52.00, profit 45.00
+total: value 52.00, profit 45.00
+"""
+
+[[task.cases]]
+stdin = """
+buy cup 3 10
+buy cup 3 20
+sell cup 5 30
+return cup 3
+report
+sell cup 2 30
+report
+"""
+stdout = """
+cup: 4 units, value 70.00, profit 40.00
+total: value 70.00, profit 40.00
+cup: 2 units, value 40.00, profit 70.00
+total: value 40.00, profit 70.00
+"""
+
+[[task.cases]]
+stdin = """
+buy a 2 1.25
+sell a 3 2
+sell b 1 2
+return a 1
+lose a 1
+sell a 1 2
+return a 2
+return a 1
+report
+"""
+stdout = """
+line 2: only 2 a in stock
+line 3: only 0 b in stock
+line 4: can't return 1 a
+line 7: can't return 2 a
+a: 1 units, value 1.25, profit -1.25
+total: value 1.25, profit -1.25
+"""
+
+[[task.cases]]
+stdin = """
+buy x 4 1
+buy x 4 2
+sell x 3 10
+sell x 3 10
+return x 3
+return x 2
+report
+"""
+stdout = """
+x: 7 units, value 11.00, profit 9.00
+total: value 11.00, profit 9.00
+"""
+
+[[task.cases]]
+stdin = """
+buy m 5 3
+buy m 5 4
+sell m 4 6
+lose m 2
+return m 1
+report
+lose m 1
+report
+"""
+stdout = """
+m: 5 units, value 19.00, profit 2.00
+total: value 19.00, profit 2.00
+m: 4 units, value 16.00, profit -1.00
+total: value 16.00, profit -1.00
+"""
+
+[[task.cases]]
+stdin = """
+buy zinc 3 0.10
+buy apple 1 99.99
+sell zinc 3 0.30
+sell apple 1 100
+buy apple 2 0.01
+report
+"""
+stdout = """
+apple: 2 units, value 0.02, profit 0.01
+zinc: 0 units, value 0.00, profit 0.60
+total: value 0.02, profit 0.61
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "timesheet"
+prompt = """
+Usage: main.py FILE. Work out the pay for shifts. The file has two kinds of lines, in any order:
+
+rate NAME AMOUNT: the hourly pay in whole rupees. Every name has exactly one such line and at least one shift.
+shift NAME DATE START END BREAK, for example "shift sara 2026-03-02 21:00 02:30 30". When END isn't later than START, the shift
+ends on the next day. The last BREAK minutes of a shift are not paid, and they don't count for anything below.
+
+Every paid minute earns a sixtieth of the hourly pay. These extras are percentages of that, and they add up when more than one
+applies:
+25% for a night minute, from 22:00 to 06:00
+50% for a minute on a Sunday, going by the day of the minute itself
+50% for an overtime minute. This is every paid minute after the first 8 paid hours of its shift, and every paid minute after
+the first 40 paid hours of its week. A minute for which both are true gets the 50% once.
+
+A shift belongs completely to the week, from Monday to Sunday, in which it starts. The shifts of one person never overlap.
+
+For every person, sorted by name, print "NAME PAID OVERTIME PAY". PAID and OVERTIME are times such as 42:30 or 0:05. PAY is
+the sum for all minutes, rounded to whole rupees only at the end, with halves rounded up.
+"""
+
+[[task.cases]]
+args = ["t.txt"]
+files = { "t.txt" = "rate sara 600\nshift sara 2026-03-02 09:00 17:00 0\n" }
+stdout = "sara 8:00 0:00 4800"
+
+[[task.cases]]
+args = ["t.txt"]
+files = { "t.txt" = "shift ali 2026-03-03 20:00 02:30 30\nrate bob 600\nrate ali 600\nshift bob 2026-03-04 14:00 01:00 0\n" }
+stdout = "ali 6:00 0:00 4200\nbob 11:00 3:00 7950"
+
+[[task.cases]]
+args = ["t.txt"]
+files = { "t.txt" = """
+rate cara 600
+shift cara 2026-03-06 09:00 18:00 30
+shift cara 2026-03-02 09:00 18:00 30
+shift cara 2026-03-05 09:00 18:00 30
+shift cara 2026-03-03 09:00 18:00 30
+shift cara 2026-03-04 09:00 18:00 30
+""" }
+stdout = "cara 42:30 4:30 26850"
+
+[[task.cases]]
+args = ["t.txt"]
+files = { "t.txt" = """
+rate eva 600
+shift eva 2026-03-07 22:00 06:00 0
+shift eva 2026-03-08 20:00 23:00 0
+rate fay 600
+shift fay 2026-03-15 18:00 02:00 60
+""" }
+stdout = "eva 11:00 0:00 10650\nfay 7:00 0:00 6450"
+
+[[task.cases]]
+args = ["t.txt"]
+files = { "t.txt" = """
+rate zed 30
+rate yan 60
+shift zed 2026-03-02 10:00 10:05 0
+shift yan 2026-03-02 08:00 08:00 0
+""" }
+stdout = "yan 24:00 16:00 2040\nzed 0:05 0:00 3"
+
+[[task.cases]]
+args = ["t.txt"]
+files = { "t.txt" = """
+shift dan 2026-03-09 09:00 17:00 0
+shift dan 2026-03-08 22:00 02:00 0
+shift dan 2026-03-02 09:00 17:00 0
+shift dan 2026-03-03 09:00 17:00 0
+shift dan 2026-03-04 09:00 17:00 0
+shift dan 2026-03-05 09:00 17:00 0
+shift dan 2026-03-06 09:00 17:00 0
+rate dan 600
+""" }
+stdout = "dan 52:00 4:00 33600"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "logic-circuit"
+prompt = """
+Usage: main.py FILE. Print the truth table of a logic circuit. The file has one statement per line, in any order. Blank lines
+and everything after a # don't matter.
+
+input A B C: the names of the inputs. There is exactly one such line.
+output X Y: what to show, in this order. There is exactly one such line, with names of gates or inputs.
+NAME = GATE ARG ARG ...: a gate. GATE is and, or, xor, nand, nor or not. not takes exactly one argument, and the others take
+two or more. xor gives 1 when an odd number of its arguments is 1. nand and nor give the opposite of and and or.
+
+An argument is the name of an input or a gate, or 0 or 1. A ! directly in front of it inverts it.
+
+The first line of the table has the input names, then |, then the output names, with one space between them. Then there is one
+line for every combination of input values in the same layout. Start with all inputs 0 and count up, so that the last input
+changes fastest.
+
+Check the whole file first, including gates that no output needs. If something is wrong, print only the first problem from this
+list and stop with exit code 1:
+1. "NAME is defined twice": an input or gate name that is defined a second time, the first one from the top of the file.
+2. "NAME has a wrong number of arguments": the first such gate from the top.
+3. "NAME is not defined": the first unknown name in an argument or in the output line, from the top and from left to right.
+4. "NAME is part of a loop": a gate that needs its own value, directly or through other gates. If there are several, show the
+   one that comes first in the alphabet. A gate that only uses the value of a loop is not part of it.
+"""
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "input a b\noutput s c\ns = xor a b\nc = and a b\n" }
+stdout = """
+a b | s c
+0 0 | 0 0
+0 1 | 1 0
+1 0 | 1 0
+1 1 | 0 1
+"""
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = """
+# full adder
+output sum carry
+carry = or both late   # carry out
+
+both = and x y
+late = and cin half
+half = xor x y
+sum = xor x y cin
+input x y cin
+""" }
+stdout = """
+x y cin | sum carry
+0 0 0 | 0 0
+0 0 1 | 1 0
+0 1 0 | 1 0
+0 1 1 | 0 1
+1 0 0 | 1 0
+1 0 1 | 0 1
+1 1 0 | 0 1
+1 1 1 | 1 1
+"""
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "input p q\noutput r q t\nr = nand !p q 1\nt = nor p !q 0\n" }
+stdout = """
+p q | r q t
+0 0 | 1 0 0
+0 1 | 0 1 1
+1 0 | 1 0 0
+1 1 | 1 1 0
+"""
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "input a\noutput z\nz = or a y\ny = and x a\nx = not y\nb = or b a\n" }
+stdout = "b is part of a loop"
+exit = 1
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "input a\noutput a1\na1 = or a y\ny = and x a\nx = not y\n" }
+stdout = "x is part of a loop"
+exit = 1
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "output q m\nq = not a b\ninput a b\nq = and a zz\nw = and a\n" }
+stdout = "q is defined twice"
+exit = 1
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "output q m\nq = not a b\ninput a b\nw = and a\n" }
+stdout = "q has a wrong number of arguments"
+exit = 1
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "output q m\nq = and a n\ninput a b\n" }
+stdout = "m is not defined"
+exit = 1
+
+[[task.cases]]
+args = ["c.txt"]
+files = { "c.txt" = "a = not b\ninput a b\noutput a\n" }
+stdout = "a is defined twice"
+exit = 1
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "library-desk"
+prompt = """
+Usage: main.py COMMAND ARGS. Manage the loans of a small library. Every run carries out one command, and library.json in the
+current folder keeps everything between the runs. This file doesn't exist before the first run. Books and members are single
+words. Dates look like 2026-03-01 and never go back from one run to the next.
+
+add BOOK N: the library gets N more copies of BOOK. Print "BOOK: T copies" with the new total, including copies on loan.
+borrow MEMBER BOOK DATE: print "due D", where D is the date 14 days later.
+return MEMBER BOOK DATE: print "ok", or "fine N" when the book is late. The fine is 10 for every day after the due date, but at
+most 150 for one loan. It is added to what the member owes.
+renew MEMBER BOOK DATE: move the due date 14 days on, counted from the old due date. Print "due D" with the new one.
+reserve MEMBER BOOK DATE: join the end of the queue for BOOK. Print "place N", where 1 is the front.
+pay MEMBER AMOUNT: print "owes N" with what the member still owes.
+status MEMBER DATE: explained below.
+
+Copies that are in the library are kept for the queue: if there are C of them, the first C members of the queue each have one
+waiting for them. Only the copies that are left after that are free. Members who have a copy waiting for them can borrow it,
+and this takes them out of the queue.
+
+If a command isn't possible, print "error: MESSAGE" with the first message that applies, change nothing and stop with exit
+code 1. The messages in the order in which they are checked:
+borrow: "unknown book"; "already borrowed" if the member has this book now; "late books" if any book of the member was due
+before DATE; "owes money" if the member owes more than 100; "limit" if the member has 3 books; "no copy" if there is no free
+copy and none waiting for the member.
+return: "no such loan".
+renew: "no such loan"; "late" if the book was due before DATE; "renewed before", because a loan can be renewed only once;
+"reserved" if the queue for the book is longer than the number of copies in the library.
+reserve: "unknown book"; "already borrowed" if the member has this book now; "already reserved"; "copy free" if there is a
+free copy.
+pay: "too much" if it is more than the member owes.
+
+status prints one line for every book the member has: "BOOK due D", with " late" at the end if it was due before DATE, sorted by
+due date and then by name. Then one line for every reservation of the member, sorted by name: "BOOK ready" if a copy is waiting
+for the member, otherwise "BOOK place N". The last line is always "owes N".
+"""
+
+[[task.cases]]
+steps = [
+  { args = ["add", "dune", "1"], stdout = "dune: 1 copies" },
+  { args = ["borrow", "sara", "dune", "2026-03-01"], stdout = "due 2026-03-15" },
+  { args = ["borrow", "ali", "dune", "2026-03-02"], stdout = "error: no copy", exit = 1 },
+  { args = ["return", "sara", "dune", "2026-03-15"], stdout = "ok" },
+  { args = ["borrow", "ali", "dune", "2026-03-15"], stdout = "due 2026-03-29" },
+  { args = ["status", "ali", "2026-03-16"], stdout = "dune due 2026-03-29\nowes 0" },
 ]
 
-[[task]]
-id = "expenses"
-prompt = """
-An expense tracker that remembers its data between runs, in a file in the current folder.
-"main.py add AMOUNT CATEGORY" stores an expense and prints "Saved". AMOUNT must be a number above 0,
-otherwise print "Invalid amount" to standard error and exit with code 1. Categories ignore upper and
-lower case and are shown in lower case.
-"main.py report" prints one "CATEGORY: TOTAL" line per category with two decimals, highest total first
-and alphabetical when totals are equal, then "total: TOTAL". With no expenses it prints only
-"total: 0.00".
-"""
-cases = [
-  { steps = [
-    { args = ["report"], stdout = "total: 0.00" },
-    { args = ["add", "250", "Food"], stdout = "Saved" },
-    { args = ["add", "100.5", "travel"], stdout = "Saved" },
-    { args = ["add", "49.5", "FOOD"], stdout = "Saved" },
-    { args = ["report"], stdout = "food: 299.50\ntravel: 100.50\ntotal: 400.00" },
-  ] },
-  { steps = [
-    { args = ["add", "5", "zoo"], stdout = "Saved" },
-    { args = ["add", "5", "art"], stdout = "Saved" },
-    { args = ["add", "-3", "art"], exit = 1 },
-    { args = ["add", "abc", "art"], exit = 1 },
-    { args = ["report"], stdout = "art: 5.00\nzoo: 5.00\ntotal: 10.00" },
-  ] },
+[[task.cases]]
+steps = [
+  { args = ["add", "a", "5"], stdout = "a: 5 copies" },
+  { args = ["add", "b", "5"], stdout = "b: 5 copies" },
+  { args = ["borrow", "m", "b", "2026-01-01"], stdout = "due 2026-01-15" },
+  { args = ["borrow", "m", "a", "2026-01-10"], stdout = "due 2026-01-24" },
+  { args = ["status", "m", "2026-01-20"], stdout = "b due 2026-01-15 late\na due 2026-01-24\nowes 0" },
+  { args = ["borrow", "m", "c", "2026-01-20"], stdout = "error: unknown book", exit = 1 },
+  { args = ["add", "c", "1"], stdout = "c: 1 copies" },
+  { args = ["borrow", "m", "c", "2026-01-20"], stdout = "error: late books", exit = 1 },
+  { args = ["return", "m", "b", "2026-01-26"], stdout = "fine 110" },
+  { args = ["return", "m", "a", "2026-02-20"], stdout = "fine 150" },
+  { args = ["borrow", "m", "c", "2026-02-20"], stdout = "error: owes money", exit = 1 },
+  { args = ["pay", "m", "300"], stdout = "error: too much", exit = 1 },
+  { args = ["pay", "m", "160"], stdout = "owes 100" },
+  { args = ["borrow", "m", "c", "2026-02-20"], stdout = "due 2026-03-06" },
 ]
 
-[[task]]
-id = "ini-get"
-prompt = """
-Usage: main.py FILE SECTION KEY. Read an INI file and print the value of the key. Lines starting with
-# or ; are comments. Section and key names ignore upper and lower case. Spaces around names and values
-don't count. Values can contain "=". If a key appears twice in a section, the last one wins. If the
-section is missing, print "No section: NAME" to standard error and exit with code 2. If only the key
-is missing, print "No key: NAME" to standard error and exit with code 3.
-"""
-cases = [
-  { files = { "a.ini" = "; note\n[Server]\nHost = example.org\nurl = a=b=c\nhost=two\n[db]\nname=x\n" }, args = ["a.ini", "server", "HOST"], stdout = "two" },
-  { files = { "a.ini" = "[s]\nurl = a=b=c\n" }, args = ["a.ini", "s", "url"], stdout = "a=b=c" },
-  { files = { "a.ini" = "[s]\n# k = 1\nj = 2\n" }, args = ["a.ini", "s", "k"], exit = 3 },
-  { files = { "a.ini" = "[s]\nj = 2\n" }, args = ["a.ini", "t", "j"], exit = 2 },
+[[task.cases]]
+steps = [
+  { args = ["add", "x", "1"], stdout = "x: 1 copies" },
+  { args = ["borrow", "a", "x", "2026-05-01"], stdout = "due 2026-05-15" },
+  { args = ["reserve", "b", "x", "2026-05-02"], stdout = "place 1" },
+  { args = ["reserve", "c", "x", "2026-05-02"], stdout = "place 2" },
+  { args = ["reserve", "b", "x", "2026-05-03"], stdout = "error: already reserved", exit = 1 },
+  { args = ["reserve", "a", "x", "2026-05-03"], stdout = "error: already borrowed", exit = 1 },
+  { args = ["renew", "a", "x", "2026-05-03"], stdout = "error: reserved", exit = 1 },
+  { args = ["return", "a", "x", "2026-05-05"], stdout = "ok" },
+  { args = ["borrow", "c", "x", "2026-05-05"], stdout = "error: no copy", exit = 1 },
+  { args = ["borrow", "a", "x", "2026-05-05"], stdout = "error: no copy", exit = 1 },
+  { args = ["status", "b", "2026-05-05"], stdout = "x ready\nowes 0" },
+  { args = ["status", "c", "2026-05-05"], stdout = "x place 2\nowes 0" },
+  { args = ["borrow", "b", "x", "2026-05-06"], stdout = "due 2026-05-20" },
+  { args = ["status", "c", "2026-05-06"], stdout = "x place 1\nowes 0" },
 ]
 
-[[task]]
-id = "json-query"
-prompt = """
-Usage: main.py PATH. Read JSON from standard input and print the value at PATH. A path looks like
-"users[0].name" or "[1].id". Negative positions count from the end, so "[-1]" is the last item. Print
-strings as plain text without quotes, and everything else as compact JSON without spaces after commas
-or colons. If nothing is there, print "Not found" to standard error and exit with code 1.
-"""
-cases = [
-  { args = ["users[0].name"], stdin = '{"users": [{"name": "Ali Khan"}, {"name": "Sara"}]}', stdout = "Ali Khan" },
-  { args = ["[-1]"], stdin = '[1, {"a": [1, 2], "b": null}]', stdout = '{"a":[1,2],"b":null}' },
-  { args = ["a.b"], stdin = '{"a": {"b": false}}', stdout = "false" },
-  { args = ["a[5]"], stdin = '{"a": [1]}', exit = 1 },
-  { args = ["a.b.c"], stdin = '{"a": {"b": "text"}}', exit = 1 },
+[[task.cases]]
+steps = [
+  { args = ["add", "x", "2"], stdout = "x: 2 copies" },
+  { args = ["borrow", "a", "x", "2026-02-10"], stdout = "due 2026-02-24" },
+  { args = ["borrow", "b", "x", "2026-02-11"], stdout = "due 2026-02-25" },
+  { args = ["renew", "a", "x", "2026-02-24"], stdout = "due 2026-03-10" },
+  { args = ["renew", "a", "x", "2026-02-25"], stdout = "error: renewed before", exit = 1 },
+  { args = ["renew", "b", "x", "2026-02-26"], stdout = "error: late", exit = 1 },
+  { args = ["renew", "c", "x", "2026-02-26"], stdout = "error: no such loan", exit = 1 },
+  { args = ["reserve", "c", "x", "2026-02-26"], stdout = "place 1" },
+  { args = ["return", "b", "x", "2026-02-26"], stdout = "fine 10" },
+  { args = ["return", "a", "x", "2026-03-01"], stdout = "ok" },
+  { args = ["borrow", "a", "x", "2026-03-01"], stdout = "due 2026-03-15" },
+  { args = ["renew", "a", "x", "2026-03-02"], stdout = "due 2026-03-29" },
 ]
 
-[[task]]
-id = "rpn"
-prompt = """
-Read one reverse Polish notation expression per line from standard input and print the result of each
-on its own line. Tokens are separated by spaces. Support + - * / and ^ (power) with decimal and
-negative numbers. Print whole results without a decimal point and others rounded to 4 decimals without
-trailing zeros. For a division by zero print "error: division by zero", and for any other bad
-expression print "error: invalid expression". Continue with the next line after an error. Skip blank
-lines.
-"""
-cases = [
-  { stdin = "3 4 + 2 *\n10 4 /\n2 10 ^\n", stdout = "14\n2.5\n1024" },
-  { stdin = "1 0 /\n1 +\n1 2\n\n-3 2 -\n", stdout = "error: division by zero\nerror: invalid expression\nerror: invalid expression\n-5" },
-  { stdin = "2 3 /\nfoo 1 +\n", stdout = "0.6667\nerror: invalid expression" },
+[[task.cases]]
+steps = [
+  { args = ["add", "r", "1"], stdout = "r: 1 copies" },
+  { args = ["add", "p", "1"], stdout = "p: 1 copies" },
+  { args = ["add", "q", "1"], stdout = "q: 1 copies" },
+  { args = ["add", "s", "1"], stdout = "s: 1 copies" },
+  { args = ["borrow", "z", "r", "2026-06-01"], stdout = "due 2026-06-15" },
+  { args = ["borrow", "z", "q", "2026-06-01"], stdout = "due 2026-06-15" },
+  { args = ["borrow", "z", "p", "2026-06-02"], stdout = "due 2026-06-16" },
+  { args = ["borrow", "z", "s", "2026-06-02"], stdout = "error: limit", exit = 1 },
+  { args = ["reserve", "z", "s", "2026-06-02"], stdout = "error: copy free", exit = 1 },
+  { args = ["borrow", "y", "s", "2026-06-03"], stdout = "due 2026-06-17" },
+  { args = ["reserve", "z", "s", "2026-06-03"], stdout = "place 1" },
+  { args = ["add", "s", "1"], stdout = "s: 2 copies" },
+  { args = ["borrow", "w", "s", "2026-06-04"], stdout = "error: no copy", exit = 1 },
+  { args = ["borrow", "z", "s", "2026-06-04"], stdout = "error: limit", exit = 1 },
+  { args = ["status", "z", "2026-06-16"], stdout = "q due 2026-06-15 late\nr due 2026-06-15 late\np due 2026-06-16\ns ready\nowes 0" },
 ]
 
+# ------------------------------------------------------------------------------------------------
 [[task]]
-id = "infix"
+id = "meeting-slots"
 prompt = """
-Usage: main.py EXPRESSION. Evaluate an arithmetic expression with + - * /, parentheses, decimal numbers
-and unary minus, using the usual precedence. Print whole results without a decimal point and others
-rounded to 6 decimals without trailing zeros. Anything that isn't such an expression, including Python
-code, powers written as ** and division by zero, prints "error" and exits with code 1.
+Find times for an online meeting. Read these lines from standard input. They can be in any order.
+
+length MINUTES: how long the meeting is.
+days FIRST LAST: the meeting has to start on one of these dates, both included, going by UTC.
+person NAME OFFSET FROM-TO: for example "person sara +05:30 09:00-17:00". OFFSET is the difference between the person's local
+time and UTC, so it is 05:30 later for sara. The person works from FROM to TO in local time, on Monday to Friday by the local
+date.
+busy NAME DATE FROM-TO: this person isn't free then. The date and the times are local for the person.
+
+Working hours and busy times never go past midnight. The meeting has to be inside the working hours of everybody. It may start
+exactly when the work of somebody starts and end exactly when it ends. Between the meeting and every busy time of every person
+there must be at least 10 minutes. The meeting can only start at 0, 15, 30 or 45 minutes past the hour in UTC.
+
+Print the first 5 possible start times in UTC, for example "2026-03-02 10:45", one per line and the earliest first. Print all of
+them if there are fewer than 5, or "none" if there are none.
 """
-cases = [
-  { args = ["2 + 3 * (4 - 1)"], stdout = "11" },
-  { args = ["-(2 - 5) / 2"], stdout = "1.5" },
-  { args = ["10 - 4 - 3"], stdout = "3" },
-  { args = ["2 ** 3"], stdout = "error", exit = 1 },
-  { args = ["__import__('os').getcwd()"], stdout = "error", exit = 1 },
-  { args = ["1 / (2 - 2)"], stdout = "error", exit = 1 },
+
+[[task.cases]]
+stdin = """
+length 60
+days 2026-03-02 2026-03-02
+person a +00:00 09:00-12:00
+busy a 2026-03-02 10:00-10:30
+"""
+stdout = "2026-03-02 10:45\n2026-03-02 11:00"
+
+[[task.cases]]
+stdin = """
+person sara +05:00 09:00-17:00
+person joe -03:00 08:00-16:00
+days 2026-03-02 2026-03-03
+length 30
+"""
+stdout = """
+2026-03-02 11:00
+2026-03-02 11:15
+2026-03-02 11:30
+2026-03-03 11:00
+2026-03-03 11:15
+"""
+
+[[task.cases]]
+stdin = """
+length 60
+days 2026-03-07 2026-03-09
+person a +00:00 09:00-10:00
+"""
+stdout = "2026-03-09 09:00"
+
+[[task.cases]]
+stdin = """
+length 90
+days 2026-03-06 2026-03-08
+person w +10:00 08:00-10:00
+"""
+stdout = "2026-03-08 22:00\n2026-03-08 22:15\n2026-03-08 22:30"
+
+[[task.cases]]
+stdin = """
+length 120
+days 2026-03-02 2026-03-06
+person a +00:00 09:00-11:30
+person b +00:00 10:00-12:00
+"""
+stdout = "none"
+
+[[task.cases]]
+stdin = """
+length 60
+days 2026-03-03 2026-03-03
+person pat -08:00 14:00-18:00
+"""
+stdout = """
+2026-03-03 00:00
+2026-03-03 00:15
+2026-03-03 00:30
+2026-03-03 00:45
+2026-03-03 01:00
+"""
+
+[[task.cases]]
+stdin = """
+busy ravi 2026-03-04 12:00-13:00
+person ravi +05:30 09:00-17:00
+person liz +00:00 06:00-09:00
+length 45
+days 2026-03-04 2026-03-04
+"""
+stdout = "2026-03-04 07:45\n2026-03-04 08:00\n2026-03-04 08:15"
+
+[[task.cases]]
+stdin = """
+length 45
+days 2026-03-05 2026-03-05
+person a +00:00 09:00-12:00
+busy a 2026-03-05 10:00-10:05
+"""
+stdout = """
+2026-03-05 09:00
+2026-03-05 10:15
+2026-03-05 10:30
+2026-03-05 10:45
+2026-03-05 11:00
+"""
+
+[[task.cases]]
+stdin = """
+length 30
+days 2026-03-08 2026-03-08
+person w +10:00 08:00-10:00
+busy w 2026-03-09 09:00-09:10
+"""
+stdout = "2026-03-08 22:00\n2026-03-08 22:15\n2026-03-08 23:30"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "recurring-dates"
+prompt = """
+Print the dates of repeating events. The first line of standard input is "show FIRST LAST" with two dates, and both of them are
+included. Every other line is one event, in one of these forms:
+
+NAME every N days from DATE OPTIONS
+NAME every N weeks on DAYS from DATE OPTIONS: DAYS are one or more of MON TUE WED THU FRI SAT SUN with commas between them, in any
+order. The week of DATE, from Monday to Sunday, is the first week, and after that every Nth week counts.
+NAME every N months on DAY from DATE OPTIONS: DAY is a day of the month from 1 to 31. A month that is shorter uses its last day
+instead. The month of DATE is the first month, and after that every Nth month counts.
+NAME every N months on NTH WEEKDAY from DATE OPTIONS: for example "on 2nd TUE" or "on last FRI". NTH is 1st, 2nd, 3rd, 4th, 5th or
+last. A month that has no 5th such day has no date.
+
+An event never has a date before its own from date. OPTIONS can be missing. Otherwise they are one or more of these, in this
+order:
+until DATE: there are no dates after this one.
+times K: the event ends with its Kth date, counted from the beginning of the event.
+except DATE,DATE,...: these dates are left out, but they still count for times.
+
+Print "DATE NAME" for every date of an event in the period to show, sorted by date. Events on the same date keep the order of
+the input. Print "nothing" if there are no dates.
+"""
+
+[[task.cases]]
+stdin = """
+show 2026-01-01 2026-01-15
+pills every 3 days from 2025-12-30
+"""
+stdout = """
+2026-01-02 pills
+2026-01-05 pills
+2026-01-08 pills
+2026-01-11 pills
+2026-01-14 pills
+"""
+
+[[task.cases]]
+stdin = """
+show 2026-03-01 2026-03-31
+gym every 2 weeks on WED,MON from 2026-03-04
+"""
+stdout = """
+2026-03-04 gym
+2026-03-16 gym
+2026-03-18 gym
+2026-03-30 gym
+"""
+
+[[task.cases]]
+stdin = """
+show 2026-01-01 2026-12-31
+rent every 1 months on 31 from 2026-01-31 times 4
+audit every 3 months on 30 from 2025-11-30
+"""
+stdout = """
+2026-01-31 rent
+2026-02-28 rent
+2026-02-28 audit
+2026-03-31 rent
+2026-04-30 rent
+2026-05-30 audit
+2026-08-30 audit
+2026-11-30 audit
+"""
+
+[[task.cases]]
+stdin = """
+show 2026-01-01 2026-06-30
+club every 1 months on 2nd TUE from 2026-01-14
+pay every 2 months on last FRI from 2026-01-01
+"""
+stdout = """
+2026-01-30 pay
+2026-02-10 club
+2026-03-10 club
+2026-03-27 pay
+2026-04-14 club
+2026-05-12 club
+2026-05-29 pay
+2026-06-09 club
+"""
+
+[[task.cases]]
+stdin = """
+show 2026-01-01 2026-12-31
+x every 1 months on 5th FRI from 2026-01-01 times 3
+"""
+stdout = "2026-01-30 x\n2026-05-29 x\n2026-07-31 x"
+
+[[task.cases]]
+stdin = """
+show 2026-01-01 2026-12-31
+a every 1 days from 2026-01-01 times 5 except 2026-01-02,2026-01-04
+b every 1 weeks on SUN from 2026-01-01 until 2026-01-18 except 2026-01-11
+c every 10 days from 2026-12-30
+"""
+stdout = """
+2026-01-01 a
+2026-01-03 a
+2026-01-04 b
+2026-01-05 a
+2026-01-18 b
+2026-12-30 c
+"""
+
+[[task.cases]]
+stdin = """
+show 2027-02-01 2028-03-01
+leap every 12 months on 29 from 2024-02-29
+later every 1 days from 2029-01-01
+"""
+stdout = "2027-02-28 leap\n2028-02-29 leap"
+
+[[task.cases]]
+stdin = """
+show 2026-05-01 2026-05-31
+a every 1 weeks on FRI,THU from 2026-04-24 times 2
+b every 2 months on 15 from 2026-04-16
+"""
+stdout = "nothing"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "grade-book"
+prompt = """
+Usage: main.py FILE. Work out the final grades of a course. The file has these kinds of lines, in any order:
+
+category NAME WEIGHT DROP: for example "category quiz 30 1". The weights are whole numbers that add up to 100.
+score STUDENT CATEGORY POINTS/MAX: for example "score sara quiz 7.5/10". It can end with "late D" for work that came D days late.
+score STUDENT CATEGORY excused: this score doesn't count anywhere.
+bonus STUDENT N: N points extra on the final percentage. A student can have several of them.
+
+The percentage of a score is 100 * POINTS / MAX. Late work loses a tenth of this value for every day, but never more than half of
+it. In every category the DROP lowest percentages of a student are left out, but at least the best one always counts. The result
+of the category is the average of the percentages that count.
+
+The final percentage is the average of the category results, weighted with the weights of the categories. A category in which the
+student has no score that counts is left out of this average, together with its weight. The bonus is added after that. The final
+percentage can't be more than 100. It is rounded to one decimal, with halves rounded up. The grade goes by this rounded number: A
+from 90, B from 80, C from 70, D from 60, and otherwise F.
+
+Print one line for every student: "PLACE NAME PERCENTAGE GRADE", for example "1 sara 88.0 B". The highest rounded percentage comes
+first, and students with the same one are sorted by name. They also share a place, and the places after them are skipped, as in
+1, 2, 2, 4. Students without any score that counts come last, sorted by name, as "- NAME - -". This includes students who only have
+a bonus line.
+"""
+
+[[task.cases]]
+args = ["g.txt"]
+files = { "g.txt" = """
+category quiz 40 0
+category exam 60 0
+score ali quiz 8/10
+score ali quiz 6/10
+score ali exam 45/50
+score sara exam 30/40
+score sara quiz 9/10
+""" }
+stdout = "1 ali 82.0 B\n2 sara 81.0 B"
+
+[[task.cases]]
+args = ["g.txt"]
+files = { "g.txt" = """
+score a quiz 2/10
+score a quiz 10/10
+score a quiz 4/5
+category quiz 50 2
+category exam 50 1
+score a exam 70/100
+""" }
+stdout = "1 a 85.0 B"
+
+[[task.cases]]
+args = ["g.txt"]
+files = { "g.txt" = """
+category hw 100 0
+score y hw 9/10 late 5
+score y hw 5/10
+score x hw 10/10 late 3
+score x hw 10/10 late 7
+score x hw 5/10
+""" }
+stdout = "1 x 56.7 F\n2 y 47.5 F"
+
+[[task.cases]]
+args = ["g.txt"]
+files = { "g.txt" = """
+category a 20 0
+category b 30 0
+category c 50 0
+score k a 6/10
+score k b 9/10
+score k c excused
+score m c 7/8
+score n b excused
+bonus n 5
+bonus j 1
+""" }
+stdout = "1 m 87.5 B\n2 k 78.0 C\n- j - -\n- n - -"
+
+[[task.cases]]
+args = ["g.txt"]
+files = { "g.txt" = """
+category t 100 0
+score s t 88/100
+score p t 89.95/100
+score q t 89.94/100
+score r t 99/100
+bonus r 2
+bonus s 1
+bonus s 1
+score u t 59.94/100
+""" }
+stdout = """
+1 r 100.0 A
+2 p 90.0 A
+2 s 90.0 A
+4 q 89.9 B
+5 u 59.9 F
+"""
+
+[[task.cases]]
+args = ["g.txt"]
+files = { "g.txt" = """
+category quiz 100 1
+score z quiz excused
+score z quiz 40/100
+score z quiz 80/100
+score w quiz 50/100
+score w quiz excused
+score v quiz 10/10 late 2
+score v quiz 79/100
+""" }
+stdout = "1 v 80.0 B\n1 z 80.0 B\n3 w 50.0 F"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "csv-sql"
+prompt = """
+Usage: main.py QUERY. Run a small SQL query on a CSV file in the current folder. QUERY is a single argument, for example:
+SELECT city, COUNT(*) FROM people.csv WHERE age >= 18 AND city <> 'Swat' GROUP BY city ORDER BY COUNT(*) DESC, city LIMIT 3
+
+WHERE, GROUP BY, ORDER BY and LIMIT can be missing, but they always come in this order. Keywords and function names can be
+written in upper or lower case, and column names have to match exactly. The CSV file has a header line and no quotes.
+
+After SELECT comes either * for all columns of the file, or a list of columns and functions. The functions are COUNT(*), COUNT,
+SUM, AVG, MIN and MAX of a column.
+
+WHERE has comparisons joined with AND and OR, where AND is stronger. There are no parentheses. A comparison is a column, one of
+= <> < <= > >= and a value. The value is a number or a text in single quotes. A number is compared by its value, and the
+comparison is false if the cell isn't a number. A text is compared with the cell as text, character by character. Every
+comparison with an empty cell is false, even <>.
+
+GROUP BY has one column and gives one row for every different value, in the order in which the values first appear. Without GROUP
+BY, a query with functions gives exactly one row for all rows that were selected, even if there are none. Besides functions,
+such queries only select the GROUP BY column. COUNT(*) counts rows, and the other functions skip empty cells. SUM, AVG, MIN and
+MAX of nothing are empty. SUM and AVG are rounded to 2 decimals and shown without trailing zeros, such as 12.5 or 12. MIN and MAX
+compare numbers if all their values are numbers and otherwise text, and show the cell as it is in the file.
+
+ORDER BY has one or more columns or functions, each with an optional ASC or DESC. They don't have to be selected. Values are
+compared as numbers if all of them are numbers, and otherwise as text. Empty values always come last, also with DESC. Rows that
+are equal keep their order.
+
+Print the result as CSV with a header line. In the header, functions are written like COUNT(*) and SUM(pay), with the name in
+capital letters. If the query uses a column that isn't in the file, print only "error: unknown column NAME" for the first one
+in the query and stop with exit code 1.
+"""
+
+[[task.cases]]
+args = ["SELECT name, age FROM people.csv WHERE age > 20 ORDER BY age DESC"]
+files = { "people.csv" = "name,city,age,pay\nAli,Topi,30,1200.50\nSara,Swabi,25,2000\nBilal,Topi,,900\nDua,Swat,19,\nEman,Swabi,41,1500\n" }
+stdout = "name,age\nEman,41\nAli,30\nSara,25"
+
+[[task.cases]]
+args = ["select city, count(*), avg(pay) from people.csv group by city order by count(*) desc, city limit 2"]
+files = { "people.csv" = "name,city,age,pay\nAli,Topi,30,1200.50\nSara,Swabi,25,2000\nBilal,Topi,,900\nDua,Swat,19,\nEman,Swabi,41,1500\n" }
+stdout = "city,COUNT(*),AVG(pay)\nSwabi,2,1750\nTopi,2,1050.25"
+
+[[task.cases]]
+args = ["SELECT name FROM people.csv WHERE city = 'Topi' OR city = 'Swabi' AND age < 30"]
+files = { "people.csv" = "name,city,age,pay\nAli,Topi,30,1200.50\nSara,Swabi,25,2000\nBilal,Topi,,900\nDua,Swat,19,\nEman,Swabi,41,1500\n" }
+stdout = "name\nAli\nSara\nBilal"
+
+[[task.cases]]
+args = ["SELECT COUNT(*), COUNT(age), SUM(age), MIN(name), MAX(pay), AVG(age) FROM people.csv WHERE city <> 'Swabi'"]
+files = { "people.csv" = "name,city,age,pay\nAli,Topi,30,1200.50\nSara,Swabi,25,2000\nBilal,Topi,,900\nDua,Swat,19,\nEman,Swabi,41,1500\n" }
+stdout = "COUNT(*),COUNT(age),SUM(age),MIN(name),MAX(pay),AVG(age)\n3,2,49,Ali,1200.50,24.5"
+
+[[task.cases]]
+steps = [
+  { files = { "items.csv" = "code,size\n10,5\n9,12\n100,7\n9,3\n" }, args = ["SELECT * FROM items.csv ORDER BY code, size DESC"], stdout = "code,size\n9,12\n9,3\n10,5\n100,7" },
+  { args = ["SELECT size FROM items.csv WHERE code > '100'"], stdout = "size\n12\n3" },
+  { args = ["SELECT SUM(size), COUNT(*) FROM items.csv WHERE size > 100"], stdout = "SUM(size),COUNT(*)\n,0" },
+  { args = ["SELECT code, COUNT(*) FROM items.csv WHERE size > 100 GROUP BY code"], stdout = "code,COUNT(*)" },
 ]
 
-[[task]]
-id = "justify"
-prompt = """
-Usage: main.py WIDTH. Read text from standard input, treat it as one paragraph of words, and print it
-fully justified to WIDTH characters. Put as many words as fit on each line. Spread extra spaces as
-evenly as possible between the words, giving the gaps on the left one more when they can't be equal.
-The last line, and a line with a single word, are left-aligned with single spaces. A word longer than
-WIDTH goes on a line of its own.
-"""
-cases = [
-  { args = ["16"], stdin = "This is an example of text justification.", stdout = "This    is    an\nexample  of text\njustification." },
-  { args = ["5"], stdin = "a\nb extraordinary c", stdout = "a   b\nextraordinary\nc" },
-  { args = ["10"], stdin = "one", stdout = "one" },
+[[task.cases]]
+args = ["SELECT name, height FROM people.csv WHERE weight > 3"]
+files = { "people.csv" = "name,city,age,pay\nAli,Topi,30,1200.50\n" }
+stdout = "error: unknown column height"
+exit = 1
+
+[[task.cases]]
+steps = [
+  { files = { "people.csv" = "name,city,age,pay\nAli,Topi,30,1200.50\nSara,Swabi,25,2000\nBilal,Topi,,900\nDua,Swat,19,\nEman,Swabi,41,1500\n" }, args = ["SELECT city FROM people.csv GROUP BY city ORDER BY SUM(pay) DESC"], stdout = "city\nSwabi\nTopi\nSwat" },
+  { args = ["SELECT name FROM people.csv ORDER BY age"], stdout = "name\nDua\nSara\nAli\nEman\nBilal" },
 ]
 
+[[task.cases]]
+args = ["SELECT n FROM shops.csv WHERE name = 'Ali AND Co' OR n >= 9.5"]
+files = { "shops.csv" = "name,n\nAli AND Co,3\nB,4\nC,10\nD,many\n" }
+stdout = "n\n3\n10"
+
+# ------------------------------------------------------------------------------------------------
 [[task]]
-id = "markdown-table"
+id = "page-template"
 prompt = """
-Read CSV with a header row from standard input and print it as an aligned Markdown table. Every column
-is as wide as its longest cell, but at least 3 characters. Put one space on each side of a cell. A
-column is right-aligned when every data cell in it is a number, and its separator ends with a colon,
-like "---:" filling the same width as the cells. Other columns are left-aligned with a separator of
-dashes only. Escape a | inside a cell as \\|, and
-count the escaped text for the width.
+Usage: main.py TEMPLATE DATA. Fill in a text template with values from a JSON file, whose top level is an object, and print the
+result. Tags in the template:
+
+{{PATH}} prints a value. PATH is a name, or several with dots between them, such as user.city. A number takes an item of a list
+and counts from 0, as in items.0. A path that leads nowhere is a missing value.
+{{PATH|FILTER|FILTER}} sends the value through filters, from left to right. upper and lower change the letters of a text. len is
+the length of a text or a list. join:TEXT joins the items of a list with TEXT between them. default:TEXT gives TEXT if the value
+is missing, null or an empty text, and otherwise leaves it alone. raw switches off the replacement of special characters that is
+described below. TEXT goes up to the next | or }} and keeps all its spaces. Other spaces inside a tag don't matter.
+{{#if PATH}} ... {{else}} ... {{/if}} prints one of its two parts. The else part can be missing. Missing values, null, false, 0, an
+empty text and an empty list count as false, and everything else as true.
+{{#each PATH}} ... {{/each}} prints its content once for every item of a list. Inside it, this is the item and @index is its number,
+counted from 1. Both belong to the innermost each. The first name of any other path is looked up in the item, if that is an
+object, then in the item of the surrounding each and so on, and at last in the top level of the data.
+{{! any text }} is a comment and prints nothing.
+
+Blocks can contain other blocks. If a line has nothing but spaces and exactly one #if, else, /if, #each, /each or comment tag, the
+whole line is removed, including its line end.
+
+Missing values and null print nothing, and true and false print like in JSON. In printed values & becomes &amp;, < becomes &lt;, >
+becomes &gt; and " becomes &quot;, but not with the raw filter. The text of the template itself never changes.
+
+If a block is wrong, print only "error: line N: MESSAGE" and stop with exit code 1. For an else, /if or /each that doesn't belong
+to the block that is open at that point, MESSAGE is "unexpected else", "unexpected /if" or "unexpected /each". If the template ends
+too early, it is "#if is not closed" or "#each is not closed" for the innermost open block, with the line where that block
+starts. The first problem from the top counts.
 """
-cases = [
-  { stdin = "name,qty\npen,5\nnotebook,120\n", stdout = "| name     | qty |\n| -------- | --: |\n| pen      |   5 |\n| notebook | 120 |" },
-  { stdin = "a,b\nx|y,1\n", stdout = "| a    |   b |\n| ---- | --: |\n| x\\|y |   1 |" },
+
+[[task.cases]]
+args = ["t.txt", "d.json"]
+files = { "t.txt" = "Hello {{user.name}}, you live in {{ user.city }}.\n{{missing}}End\n", "d.json" = '{"user": {"name": "Sara", "city": "Topi"}}' }
+stdout = "Hello Sara, you live in Topi.\nEnd"
+
+[[task.cases]]
+args = ["t.txt", "d.json"]
+stdout = """
+1. A1 for Ali:
+ - pen (A1)
+ - cup (A1)
+2. B2 for Sara:
+Done
+"""
+[task.cases.files]
+"t.txt" = """
+{{#each orders}}
+{{@index}}. {{id}} for {{customer}}:
+{{#each items}}
+ - {{this}} ({{id}})
+{{/each}}
+{{/each}}
+Done
+"""
+"d.json" = '{"customer": "Ali", "orders": [{"id": "A1", "items": ["pen", "cup"]}, {"id": "B2", "items": [], "customer": "Sara"}]}'
+
+[[task.cases]]
+args = ["t.txt", "d.json"]
+stdout = "VIP Z\nno items\nno"
+[task.cases.files]
+"t.txt" = """
+{{#if vip}}VIP{{else}}guest{{/if}} {{name}}
+{{#if items}}
+has items
+{{else}}
+no items
+{{/if}}
+{{#if zero}}yes{{else}}no{{/if}}
+"""
+"d.json" = '{"vip": true, "name": "Z", "items": [], "zero": 0}'
+
+[[task.cases]]
+args = ["t.txt", "d.json"]
+files = { "t.txt" = "{{name | upper}} {{name|len}} {{nick|default:none|upper}} {{tags|join:, }}! {{n|default:5}}\n", "d.json" = '{"name": "sara", "nick": "", "tags": ["a", "b"], "n": 0}' }
+stdout = "SARA 4 NONE a, b! 0"
+
+[[task.cases]]
+args = ["t.txt", "d.json"]
+files = { "t.txt" = "<i>{{a}}</i> {{a|raw}} {{b}}\n", "d.json" = '{"a": "<b>Tom & \"Jo\"</b>", "b": "x > y"}' }
+stdout = '<i>&lt;b&gt;Tom &amp; &quot;Jo&quot;&lt;/b&gt;</i> <b>Tom & "Jo"</b> x &gt; y'
+
+[[task.cases]]
+steps = [
+  { files = { "t.txt" = "a\n{{#if x}}\nb\n{{/each}}\n", "d.json" = "{}" }, args = ["t.txt", "d.json"], stdout = "error: line 4: unexpected /each", exit = 1 },
+  { files = { "t.txt" = "{{#each a}}\n{{#if b}}\nx{{/if}}\n" }, args = ["t.txt", "d.json"], stdout = "error: line 1: #each is not closed", exit = 1 },
+  { files = { "t.txt" = "{{#each a}}\n{{#if b}}\nx\n{{else}}\n" }, args = ["t.txt", "d.json"], stdout = "error: line 2: #if is not closed", exit = 1 },
+  { files = { "t.txt" = "x {{#each a}}\n\n{{else}}{{/each}}\n" }, args = ["t.txt", "d.json"], stdout = "error: line 3: unexpected else", exit = 1 },
 ]
 
-[[task]]
-id = "log-summary"
-prompt = """
-Usage: main.py FILE. Each log line looks like "2025-03-01 14:05:09 ERROR disk full". Print the number of
-lines per level as "LEVEL: N", sorted by count from high to low and then alphabetically. Then print
-"busiest hour: HH" for the hour of the day with the most lines, choosing the earliest when tied. Then
-print "bad lines: N" for the non-empty lines that don't follow the format. If there are no good lines,
-print only the bad lines count.
+[[task.cases]]
+args = ["t.txt", "d.json"]
+files = { "t.txt" = "{{list.1}} {{list.5|default:-}} {{ok}} {{no}} {{pi}} {{big}} {{nil}}|\n", "d.json" = '{"list": [10, 20], "ok": true, "no": false, "pi": 3.5, "big": 1000000, "nil": null}' }
+stdout = "20 - true false 3.5 1000000 |"
+
+[[task.cases]]
+args = ["t.txt", "d.json"]
+stdout = "List:\n  1/2 x\n  2/2 ?\n12;3;"
+[task.cases.files]
+"t.txt" = """
+{{! header }}
+List:{{! inline }}
+  {{#each rows}}
+  {{@index}}/{{rows|len}} {{name|default:?}}
+  {{/each}}
+{{#each grid}}{{#each this}}{{this}}{{/each}};{{/each}}
 """
-cases = [
-  { files = { "l.log" = "2025-03-01 14:05:09 ERROR disk full\n2025-03-01 14:06:00 INFO ok\n2025-03-02 09:00:00 INFO start\nhello\n\n" }, args = ["l.log"], stdout = "INFO: 2\nERROR: 1\nbusiest hour: 14\nbad lines: 1" },
-  { files = { "l.log" = "2025-03-01 10:00:00 WARN a\n2025-03-01 08:00:00 INFO b\n" }, args = ["l.log"], stdout = "INFO: 1\nWARN: 1\nbusiest hour: 08\nbad lines: 0" },
-  { files = { "l.log" = "oops\n" }, args = ["l.log"], stdout = "bad lines: 1" },
+"d.json" = '{"rows": [{"name": "x"}, {}], "grid": [[1, 2], [3]]}'
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "ignore-rules"
+prompt = """
+Decide which files a backup program leaves out. Standard input starts with the rules, one per line. Then there is a line with only
+---, and after it one path per line. A path that ends with / is a folder, and every other path is a file. Paths are relative to
+the top folder and have / between their names.
+
+Empty rules and rules that start with # are skipped, but they count as lines. Rules are patterns:
+* stands for any number of characters, also none, but not for /. ? stands for exactly one character, but not for /.
+A rule with / at its end matches only folders. This last / is not part of the pattern.
+If the pattern has a / at its start or in the middle, it has to match the whole path from the top folder. A / at the start does
+nothing else. Without such a /, the pattern is compared only with the last name of the path, so it works in every folder.
+** between two slashes, or at the start before a slash, stands for any number of folders, also none. At the end after a slash, it
+stands for everything inside that folder, at any depth, but not for the folder itself.
+! at the start of a rule means that matching paths are not left out. The rest of the rule works as usual.
+
+For every path the last rule that matches it decides, and a path that no rule matches is kept. But if a folder above the path is
+left out, then everything inside it is left out too, whatever the rules say about the path itself. Check those folders from the
+top down in the same way, also when they aren't in the list.
+
+Print "PATH: ignored by N" for a path that is left out, where N is the line number of the rule that decided this for the path or
+for the highest folder above it that is left out. Print "PATH: kept" for the others. Keep the order of the input.
+"""
+
+[[task.cases]]
+stdin = """
+*.log
+!keep.log
+---
+a.log
+logs/b.log
+keep.log
+logs/keep.log
+readme.md
+"""
+stdout = """
+a.log: ignored by 1
+logs/b.log: ignored by 1
+keep.log: kept
+logs/keep.log: kept
+readme.md: kept
+"""
+
+[[task.cases]]
+stdin = """
+build/
+!build/keep.txt
+/tmp
+---
+build/
+build/keep.txt
+src/build/x.o
+build
+tmp
+src/tmp
+tmp/a/b
+"""
+stdout = """
+build/: ignored by 1
+build/keep.txt: ignored by 1
+src/build/x.o: ignored by 1
+build: kept
+tmp: ignored by 3
+src/tmp: kept
+tmp/a/b: ignored by 3
+"""
+
+[[task.cases]]
+stdin = """
+docs/**/*.pdf
+**/cache
+a/**
+!a/b
+---
+docs/x.pdf
+docs/1/2/y.pdf
+other/docs/z.pdf
+cache
+q/w/cache
+a/
+a/b
+a/b/c
+a/d
+"""
+stdout = """
+docs/x.pdf: ignored by 1
+docs/1/2/y.pdf: ignored by 1
+other/docs/z.pdf: kept
+cache: ignored by 2
+q/w/cache: ignored by 2
+a/: kept
+a/b: kept
+a/b/c: ignored by 3
+a/d: ignored by 3
+"""
+
+[[task.cases]]
+stdin = """
+# temp files
+
+file?.txt
+!file1.txt
+*.txt
+!a/*.txt
+---
+file1.txt
+file12.txt
+a/file2.txt
+a/b/file2.txt
+"""
+stdout = """
+file1.txt: ignored by 5
+file12.txt: ignored by 5
+a/file2.txt: kept
+a/b/file2.txt: ignored by 5
+"""
+
+[[task.cases]]
+stdin = """
+src/*.c
+a+b
+x.y
+---
+src/m.c
+src/sub/m.c
+lib/src/m.c
+a+b
+aab
+x.y
+xzy
+"""
+stdout = """
+src/m.c: ignored by 1
+src/sub/m.c: kept
+lib/src/m.c: kept
+a+b: ignored by 2
+aab: kept
+x.y: ignored by 3
+xzy: kept
+"""
+
+[[task.cases]]
+stdin = """
+/*
+!/keep/
+---
+a.txt
+keep/
+keep/x
+other/x
+keep
+"""
+stdout = """
+a.txt: ignored by 1
+keep/: kept
+keep/x: kept
+other/x: ignored by 1
+keep: ignored by 1
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "access-rules"
+prompt = """
+Decide who may do what. Read these lines from standard input:
+
+role NAME: PARENT PARENT ...: a role. It also has all rules of its parents, of their parents and so on. It can have no parents, and
+roles can be parents of each other.
+user NAME: ROLE ROLE ...: a user with any number of roles, also none.
+allow NAME ACTION PATTERN and deny NAME ACTION PATTERN: a rule for a role or a user. Roles and users never have the same name. ACTION
+is a word such as read, or * for every action. PATTERN is a path such as docs/plan, which matches only this path, or it ends with
+*, such as docs/*, which matches every path that starts with the part before the star.
+check USER ACTION PATH: a question.
+
+The lines can be in any order, and every check uses all rules of the input, also the ones that come later. For a check, take all
+rules that match the action and the path and that belong to the user, to a role of the user, or to a parent role. Then choose:
+1. If there are rules for the user directly, the rules of roles don't count.
+2. Of the rules that are left, the ones with the longest PATTERN count. The star isn't part of the length.
+3. Of those, rules with a named action come before rules with *.
+4. Of those, deny comes before allow.
+5. If several rules are still left, take the first one of the input.
+
+Answer every check, in the order of the input, with "allow (line N)" or "deny (line N)", where N is the line number of the chosen
+rule. Print "deny (no rule)" if no rule matches, and "unknown user NAME" if there is no such user.
+"""
+
+[[task.cases]]
+stdin = """
+role reader:
+role writer: reader
+allow reader read docs/*
+allow writer write docs/*
+deny writer write docs/legal/*
+user sara: writer
+user ali: reader
+allow ali write docs/ali/*
+check sara write docs/plan
+check sara write docs/legal/x
+check sara read docs/legal/x
+check ali write docs/ali/1
+check ali write docs/plan
+check bob read docs/plan
+"""
+stdout = """
+allow (line 4)
+deny (line 5)
+allow (line 3)
+allow (line 8)
+deny (no rule)
+unknown user bob
+"""
+
+[[task.cases]]
+stdin = """
+user u: r
+role r:
+allow r read a/b/c
+deny u read a/*
+check u read a/b/c
+check u read a/b
+check u read b
+"""
+stdout = "deny (line 4)\ndeny (line 4)\ndeny (no rule)"
+
+[[task.cases]]
+stdin = """
+role r:
+user u: r
+allow r * data/*
+deny r read data/*
+deny r * data/x
+allow r read data/x
+check u read data/y
+check u write data/y
+check u read data/x
+check u write data/x
+check u read data
+"""
+stdout = """
+deny (line 4)
+allow (line 3)
+allow (line 6)
+deny (line 5)
+deny (no rule)
+"""
+
+[[task.cases]]
+stdin = """
+user u: a b
+role a:
+role b:
+allow a read x
+deny b read x
+deny a read x
+allow b read y
+allow a read y
+check u read x
+check u read y
+"""
+stdout = "deny (line 5)\nallow (line 7)"
+
+[[task.cases]]
+stdin = """
+check u read z/1
+role a: b
+role b: c
+role c: a
+user u: a
+allow c read z*
+deny b read z/1*
+check u read z/2
+check u read zoo
+check u read z
+"""
+stdout = "deny (line 7)\nallow (line 6)\nallow (line 6)\nallow (line 6)"
+
+[[task.cases]]
+stdin = """
+user root:
+allow root * *
+deny root delete sys/*
+check root delete sys/a
+check root delete home
+check root read sys/a
+"""
+stdout = "deny (line 3)\nallow (line 2)\nallow (line 2)"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "config-layers"
+prompt = """
+Usage: main.py FILE SECTION [KEY=VALUE ...]. Show the final settings of one section of a config file.
+
+[name] starts a section. [name : parent] starts a section that inherits all settings of another one, which inherits from its own
+parent, and so on. The parent can come later in the file. The other lines are "key = value", where the value is everything after the
+first =. Spaces around sections, keys and values don't matter. Empty lines and lines that start with ; or # are skipped. Names
+consist of letters, digits, _ and -. If a section appears again as [name], its lines are added to it. A setting replaces an
+inherited one and an earlier one of the same section. The value - on its own removes the setting, as if it had never been there.
+
+The KEY=VALUE arguments are treated like more lines at the end of SECTION, but only for showing this section.
+
+Values can contain references. ${key} is replaced by the final value of this key in the section that is being worked out, which can
+be different from the section in which the line is written. ${section.key} is replaced by the final value of the key in that other
+section, worked out without the arguments. $$ becomes a single $, and any other $ stays as it is.
+
+Print "key = value" for every setting of SECTION, sorted by key. If there is a problem, print only the first one and stop with exit
+code 1. First check the parents of SECTION, then work through the keys in alphabetical order and each value from left to right,
+and follow every reference at once:
+"error: unknown section NAME" for SECTION, a parent or a reference.
+"error: section loop at NAME" if the parents lead back to a section that was already there. NAME is that section.
+"error: unknown key NAME" for a reference to a setting that doesn't exist, with NAME as it is written in the reference.
+"error: loop at NAME" for a reference to a value that is being worked out at this moment, with NAME as it is written.
+"""
+
+[[task.cases]]
+steps = [
+  { files = { "c.ini" = "[base]\nhost = localhost\nport = 80\nurl = http://${host}:${port}/\n\n[prod : base]\nhost = shop.pk\n" }, args = ["c.ini", "prod"], stdout = "host = shop.pk\nport = 80\nurl = http://shop.pk:80/" },
+  { args = ["c.ini", "prod", "port=8080", "x=${port}0"], stdout = "host = shop.pk\nport = 8080\nurl = http://shop.pk:8080/\nx = 80800" },
+  { args = ["c.ini", "test"], stdout = "error: unknown section test", exit = 1 },
 ]
 
-[[task]]
-id = "csv-join"
-prompt = """
-Usage: main.py LEFT.csv RIGHT.csv KEY. Join two CSV files with header rows on the KEY column and print the
-result as CSV: all columns of the left file, then the columns of the right file without KEY. Keep every
-left row, in order. When several right rows match, print one line for each, in the right file's order.
-When none match, leave the right columns empty.
+[[task.cases]]
+args = ["c.ini", "dev"]
+stdout = "debug = yes\nenv = st\nlog = /var/st-app.log\nname = st-app"
+[task.cases.files]
+"c.ini" = """
+[dev:staging]
+debug = yes
+cache = -
+[staging : base]
+cache = redis
+name = ${env}-app
+env = st
+[base]
+env = ba
+log = /var/${name}.log
 """
-cases = [
-  { files = { "l.csv" = "id,name\n1,Ali\n2,Sara\n3,Omar\n", "r.csv" = "city,id\nLahore,2\nKarachi,1\nQuetta,2\n" }, args = ["l.csv", "r.csv", "id"], stdout = "id,name,city\n1,Ali,Karachi\n2,Sara,Lahore\n2,Sara,Quetta\n3,Omar," },
-  { files = { "l.csv" = "k,a\nx,\"1,5\"\n", "r.csv" = "k,b,c\nx,2,3\n" }, args = ["l.csv", "r.csv", "k"], stdout = "k,a,b,c\nx,\"1,5\",2,3" },
+
+[[task.cases]]
+steps = [
+  { files = { "c.ini" = "[db]\nhost = db1\ndsn = pg://${host}/${app.name}\n[app]\nname = shop\nhost = web1\nlink = ${db.dsn}?from=${host}\ncost = 5$$ ${name}$\n" }, args = ["c.ini", "app"], stdout = "cost = 5$ shop$\nhost = web1\nlink = pg://db1/shop?from=web1\nname = shop" },
+  { args = ["c.ini", "app", "name=x", "host=h"], stdout = "cost = 5$ x$\nhost = h\nlink = pg://db1/shop?from=h\nname = x" },
 ]
 
-[[task]]
-id = "matrix"
-prompt = """
-Read two matrices of whole numbers from standard input, separated by a blank line. Each row is a line of
-numbers separated by spaces. Print their product in the same format. If the sizes don't fit, print
-"Cannot multiply RxC by RxC" with the sizes and exit with code 1. If the rows of a matrix have different
-lengths, print "Invalid matrix" and exit with code 2.
-"""
-cases = [
-  { stdin = "1 2\n3 4\n\n5 6\n7 8\n", stdout = "19 22\n43 50" },
-  { stdin = "1 2 3\n\n4\n5\n6\n", stdout = "32" },
-  { stdin = "1 2\n\n3 4\n", stdout = "Cannot multiply 1x2 by 1x2", exit = 1 },
-  { stdin = "1 2\n3\n\n1\n", stdout = "Invalid matrix", exit = 2 },
+[[task.cases]]
+args = ["c.ini", "s"]
+files = { "c.ini" = "[s]\na = 1\nb = ${c}\nc = x${d}\nd = ${b}\n" }
+stdout = "error: loop at b"
+exit = 1
+
+[[task.cases]]
+steps = [
+  { files = { "c.ini" = "[s]\nx = ${s.y}\n[t]\nk = ${zz.k}\n[p]\na = 1\nb = ${a}\n[c : p]\na = -\n" }, args = ["c.ini", "s"], stdout = "error: unknown key s.y", exit = 1 },
+  { args = ["c.ini", "t"], stdout = "error: unknown section zz", exit = 1 },
+  { args = ["c.ini", "c"], stdout = "error: unknown key a", exit = 1 },
+  { args = ["c.ini", "c", "b=2"], stdout = "b = 2" },
 ]
 
-[[task]]
-id = "luhn"
-prompt = """
-Read one number per line from standard input and check it with the Luhn algorithm. Spaces and dashes
-inside a number are allowed and ignored. Print each number with only its digits, a space, and "valid" or
-"invalid". A line with any other character, or with fewer than two digits, prints "bad input" instead.
-Skip blank lines.
-"""
-cases = [
-  { stdin = "79927398713\n7992-7398 710\n\n", stdout = "79927398713 valid\n79927398710 invalid" },
-  { stdin = "0\n00\n12a4\n", stdout = "bad input\n00 valid\nbad input" },
+[[task.cases]]
+steps = [
+  { files = { "c.ini" = "[a : b]\nk = 1\n[b : c]\n[c : b]\n[d : e]\n" }, args = ["c.ini", "a"], stdout = "error: section loop at b", exit = 1 },
+  { args = ["c.ini", "d"], stdout = "error: unknown section e", exit = 1 },
 ]
 
-[[task]]
-id = "run-length"
-prompt = """
-Usage: main.py encode or main.py decode. Read one line from standard input. Encoding replaces every run of
-the same character with its length and the character, like "aaab" to "3a1b". The text can contain digits
-and backslashes: write a backslash before each digit or backslash character, so "111" becomes "3\\1".
-Decoding does the reverse. If the text to decode is not valid, print "Invalid"
-to standard error and exit with code 1.
+[[task.cases]]
+args = ["c.ini", "x"]
+stdout = "k = last = one\nk2 =\nm = !"
+[task.cases.files]
+"c.ini" = """
+; comment
+[x]
+# k = no
+k = a = b
+k2=
+k = last = one
+[y]
+z = 1
+[x]
+m = ${k2}!
 """
-cases = [
-  { args = ["encode"], stdin = "aaab c\n", stdout = "3a1b1 1c" },
-  { args = ["encode"], stdin = "111a\n", stdout = "3\\11a" },
-  { args = ["decode"], stdin = "12x3\\11 1y\n", stdout = "xxxxxxxxxxxx111 y" },
-  { args = ["decode"], stdin = "a3\n", exit = 1 },
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "register-machine"
+prompt = """
+Usage: main.py PROGRAM [NUMBER ...]. Run a program for a small machine. It has eight registers, a to h, which start at 0, and a
+stack, which starts empty. The NUMBERs are the input of the program.
+
+The program file has one instruction per line, and its parts are separated by spaces. A ; starts a comment. A line can start with
+a label, which is a name with a colon, such as "loop:". After it comes an instruction or nothing. A label stands for the next
+instruction below or beside it, or for the end of the program if there is none. Instructions are numbered 1, 2, 3 and so on. Lines
+without an instruction don't get a number.
+
+In this list R is a register, X and Y are registers or whole numbers, and L is a label:
+set R X; add R X; sub R X; mul R X: change R.
+div R X: divide R by X and round down, so -7 by 2 gives -4. mod R X: what is left over then, so -7 and 2 give 1.
+in R L: put the next input number into R. If there is none left, jump to L.
+out X: print X on its own line.
+jump L; if X OP Y L: jump, in the second case only if the comparison is true. OP is =, !=, < or >.
+push X; pop R: put a number on the stack, or take the top one off.
+call L: put the number of the instruction after this one on the stack and jump to L. ret: take a number off the stack and go on with
+the instruction that has this number. Both use the same stack as push and pop.
+stop: end the program. It also ends after its last instruction.
+
+Registers and the stack hold numbers from -32768 to 32767. A result outside wraps around, so 32767 plus 1 is -32768.
+
+If something is wrong, print "error in line N: MESSAGE", with N counting all lines of the file, and stop with exit code 1. Before
+the program starts, go through the lines from the top and check each of them for these problems, in this order: "label L is defined
+twice", "unknown instruction NAME" and "unknown label L". Only the first problem that you find counts. While the program runs there
+can be "division by zero", also for mod, "stack is empty", and "no instruction N" if ret gets a number that no instruction has. When 10000 instructions have been carried out
+and the program hasn't ended, print "stopped after 10000 steps" and stop with exit code 2.
+"""
+
+[[task.cases]]
+args = ["p.txt", "5", "7", "-2"]
+files = { "p.txt" = "; sum\nloop: in a done\nadd b a\njump loop\ndone: out b\n" }
+stdout = "10"
+
+[[task.cases]]
+args = ["p.txt"]
+stdout = "120"
+[task.cases.files]
+"p.txt" = """
+set a 5
+call fact
+out b
+stop
+fact:
+  if a > 1 more
+  set b 1
+  ret
+more: push a
+  sub a 1
+  call fact
+  pop a
+  mul b a
+  ret
+"""
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "set a 32767\nadd a 1\nout a\nset b -7\ndiv b 2\nout b\nset c -7\nmod c 2\nout c\nset d 300\nmul d 300\nout d\nset e 7\nmod e -3\nout e\n" }
+stdout = "-32768\n-4\n1\n24464\n-2"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "set a 1\n\nout a\ndiv a b   ; b is 0\nout a\n" }
+stdout = "1\nerror in line 4: division by zero"
+exit = 1
+
+[[task.cases]]
+steps = [
+  { files = { "p.txt" = "out 1\njump nowhere\nx: out 2\nx: out 3\n" }, args = ["p.txt"], stdout = "error in line 2: unknown label nowhere", exit = 1 },
+  { files = { "p.txt" = "out 1\nx: out 2\n\nx: fly a\n" }, args = ["p.txt"], stdout = "error in line 4: label x is defined twice", exit = 1 },
 ]
 
-[[task]]
-id = "inventory"
-prompt = """
-A stock list that remembers its data between runs, in a file in the current folder.
-"main.py in ITEM QTY" adds stock and prints "ITEM: TOTAL". "main.py out ITEM QTY" removes stock and prints
-"ITEM: TOTAL". If there isn't enough, change nothing, print "Only N of ITEM left" to standard error and
-exit with code 1 (N is 0 for an unknown item). QTY must be a whole number above 0, otherwise print
-"Invalid quantity" to standard error and exit with code 2. "main.py low LIMIT" prints "ITEM: TOTAL" for every
-item whose total is below LIMIT, sorted by name, including items that have run out.
+[[task.cases]]
+args = ["p.txt"]
+stdout = "7\n3\n1"
+[task.cases.files]
+"p.txt" = """
+; the return address is an ordinary number
+push 7
+call sub
+out 1
+stop
+
+sub: pop a
+pop b
+out b
+out a
+push 3
+ret
 """
-cases = [
-  { steps = [
-    { args = ["in", "pen", "10"], stdout = "pen: 10" },
-    { args = ["in", "cup", "3"], stdout = "cup: 3" },
-    { args = ["out", "pen", "10"], stdout = "pen: 0" },
-    { args = ["low", "5"], stdout = "cup: 3\npen: 0" },
-    { args = ["low", "3"], stdout = "pen: 0" },
-  ] },
-  { steps = [
-    { args = ["in", "pen", "2"], stdout = "pen: 2" },
-    { args = ["out", "pen", "3"], exit = 1 },
-    { args = ["out", "bag", "1"], exit = 1 },
-    { args = ["in", "pen", "0"], exit = 2 },
-    { args = ["in", "pen", "1"], stdout = "pen: 3" },
-    { args = ["low", "9"], stdout = "pen: 3" },
-  ] },
+
+[[task.cases]]
+steps = [
+  { files = { "p.txt" = "x: jump x\n" }, args = ["p.txt"], stdout = "stopped after 10000 steps", exit = 2 },
+  { files = { "p.txt" = "push 99\nret\n" }, args = ["p.txt"], stdout = "error in line 2: no instruction 99", exit = 1 },
+  { files = { "p.txt" = "if 1 = 1 end\nout 5\nend:\n" }, args = ["p.txt"], stdout = "" },
+  { files = { "p.txt" = "push 1\npop a\nout a\npop a\n" }, args = ["p.txt"], stdout = "1\nerror in line 4: stack is empty", exit = 1 },
 ]
 
+# ------------------------------------------------------------------------------------------------
 [[task]]
-id = "merge-intervals"
+id = "pattern-search"
 prompt = """
-Read meetings from standard input, one "HH:MM-HH:MM" per line, in any order. Merge meetings that overlap or
-touch and print the merged times in order, one per line. Then print "free: N minutes" for the time
-between 09:00 and 17:00 not covered by any meeting. If a line is not valid or ends before or when it
-starts, print "Invalid: LINE" to standard error and exit with code 1 without other output.
+Usage: main.py PATTERN FILE. Search every line of a text file for a pattern. A pattern is made of these parts:
+
+. stands for any one character.
+[abx-z] stands for one of the characters in it, where x-z is a range. [^abx-z] stands for one character that isn't in it.
+\\d is a digit from 0 to 9, \\w is a letter from A to Z or a to z, a digit or _, and \\s is a space or a tab. A \\ before any other
+character means this character itself. \\d, \\w and \\s aren't used inside [ ].
+( ) makes a group, and | separates alternatives inside a group or in the whole pattern.
+* means that the part before it can come any number of times, also never. + means at least once, and ? means once or never. {3} means
+exactly 3 times, {2,4} means 2 to 4 times and {2,} means at least twice. They apply to the one character, set or group before them.
+^ is only used as the first character of the whole pattern. Then a match has to start at the start of the line. $ is only used as the
+last character of the whole pattern. Then a match has to end at the end of the line. Both apply to all alternatives of the
+pattern, so ^a|b finds an a or a b at the start of the line.
+
+Look for matches from left to right. If several matches start at the same place, the longest one counts. The search goes on behind a
+match. Empty matches don't count.
+
+Print "LINE:COLUMN:TEXT" for every match, where LINE and COLUMN count from 1. The last line of the output is "N matches in M lines",
+always in these words, where M is the number of lines with at least one match.
 """
-cases = [
-  { stdin = "13:00-14:00\n09:30-10:30\n10:30-11:00\n13:30-15:00\n", stdout = "09:30-11:00\n13:00-15:00\nfree: 270 minutes" },
-  { stdin = "08:00-09:30\n16:45-18:00\n", stdout = "08:00-09:30\n16:45-18:00\nfree: 435 minutes" },
-  { stdin = "10:00-09:00\n", exit = 1 },
-  { stdin = "", stdout = "free: 480 minutes" },
+
+[[task.cases]]
+args = ["a|ab|abc", "f.txt"]
+files = { "f.txt" = "xabcx\nab\nno\n" }
+stdout = "1:2:abc\n2:1:ab\n2 matches in 2 lines"
+
+[[task.cases]]
+args = ['[a-c]+\d*', "f.txt"]
+files = { "f.txt" = "abc12 b7 9c\n" }
+stdout = "1:1:abc12\n1:7:b7\n1:11:c\n3 matches in 1 lines"
+
+[[task.cases]]
+args = ["^(ab)*$", "f.txt"]
+files = { "f.txt" = "abab\naba\n\nab ab\n" }
+stdout = "1:1:abab\n1 matches in 1 lines"
+
+[[task.cases]]
+args = ['\w+@\w+(\.\w+)+', "f.txt"]
+files = { "f.txt" = "mail: a_b@site.com.pk, x@y. z@q.r\n" }
+stdout = "1:7:a_b@site.com.pk\n1:29:z@q.r\n2 matches in 1 lines"
+
+[[task.cases]]
+args = ['\([^)]{2,3}\)', "f.txt"]
+files = { "f.txt" = "(a) (ab) (abc) (abcd)\n" }
+stdout = "1:5:(ab)\n1:10:(abc)\n2 matches in 1 lines"
+
+[[task.cases]]
+args = ["(a|ab)(c|bcd)?", "f.txt"]
+files = { "f.txt" = "abcd abc ab\n" }
+stdout = "1:1:abcd\n1:6:abc\n1:10:ab\n3 matches in 1 lines"
+
+[[task.cases]]
+steps = [
+  { files = { "f.txt" = "axxbx\n" }, args = ["x*", "f.txt"], stdout = "1:2:xx\n1:5:x\n2 matches in 1 lines" },
+  { args = ["q", "f.txt"], stdout = "0 matches in 0 lines" },
+  { args = ["x{2,}|.b", "f.txt"], stdout = "1:2:xx\n1 matches in 1 lines" },
 ]
 
-[[task]]
-id = "build-order"
-prompt = """
-Read dependencies from standard input. A line "a: b c" means a needs b and c first, and "d:" means d needs
-nothing. A name that only appears on the right also counts and needs nothing. Print all names in an order
-where everything comes after what it needs, one per line. Whenever several names are possible, print the
-alphabetically first one next. If there is no such order, print "cycle" and exit with code 1.
-"""
-cases = [
-  { stdin = "app: lib db\nlib: core\ndb: core\n", stdout = "core\ndb\nlib\napp" },
-  { stdin = "b:\na: z\nc:\n", stdout = "b\nc\nz\na" },
-  { stdin = "a: b\nb: a\nc:\n", stdout = "cycle", exit = 1 },
+[[task.cases]]
+steps = [
+  { files = { "f.txt" = "ba ab\n" }, args = ["^a|b", "f.txt"], stdout = "1:1:b\n1 matches in 1 lines" },
+  { args = ["a|b$", "f.txt"], stdout = "1:5:b\n1 matches in 1 lines" },
+  { args = ['(b|a)+\s?$', "f.txt"], stdout = "1:4:ab\n1 matches in 1 lines" },
 ]
 
+# ------------------------------------------------------------------------------------------------
 [[task]]
-id = "working-days"
+id = "linear-equations"
 prompt = """
-Usage: main.py START N [HOLIDAYS_FILE]. Print the date that is N working days after START, as YYYY-MM-DD.
-Saturdays, Sundays and the dates in the holidays file (one YYYY-MM-DD per line, blank lines allowed) are
-not working days. START itself is not counted, and it may be a day off. N is 0 or more. When N is 0, print
-START if it is a working day, and otherwise the next working day.
+Solve a system of linear equations exactly. Read the equations from standard input, one per line, such as "2x + 3y = 12" or
+"3(x - 2) = y/2 - 0.5". Variables are single lower-case letters. Both sides contain numbers, which can have decimals, variables, + - *
+/ and parentheses, with the usual order of operations. A minus sign can also stand in front of a number, a variable or a
+parenthesis. If there is no sign between a number, a variable or a parenthesis and the next variable or opening parenthesis, they
+are multiplied, exactly as with *. Spaces don't matter. Every equation is linear: variables are never multiplied with each other, and
+only numbers are used as divisors.
+
+If the equations contradict each other, print only "no solution". Otherwise print one line for every variable that appears in the
+input, in alphabetical order, even if it cancels out. If the variable has the same value in all solutions, print "x = VALUE", with a
+whole number or a fully reduced fraction such as -7/2. Otherwise print "x = any".
 """
-cases = [
-  { args = ["2025-01-03", "1"], stdout = "2025-01-06" },
-  { args = ["2025-01-04", "1"], stdout = "2025-01-06" },
-  { args = ["2025-01-04", "0"], stdout = "2025-01-06" },
-  { args = ["2025-01-03", "5", "h.txt"], files = { "h.txt" = "2025-01-07\n\n2025-01-11\n" }, stdout = "2025-01-13" },
+
+[[task.cases]]
+stdin = "2x + 3y = 12\nx - y = 1\n"
+stdout = "x = 3\ny = 2"
+
+[[task.cases]]
+stdin = "3(x - 2) = y/2 - 0.5\nx + y = 4\n"
+stdout = "x = 15/7\ny = 13/7"
+
+[[task.cases]]
+stdin = "x + y = 2\n2x + 2y = 5\n"
+stdout = "no solution"
+
+[[task.cases]]
+stdin = "x + y + z = 6\nx+y=4\n"
+stdout = "x = any\ny = any\nz = 2"
+
+[[task.cases]]
+stdin = "-2x*3 + 10/4 = -(x - 1)/2\n"
+stdout = "x = 4/11"
+
+[[task.cases]]
+stdin = "x - x = 0\n2(3)(y) = 12\n0z = 0\n"
+stdout = "x = any\ny = 2\nz = any"
+
+[[task.cases]]
+stdin = "x = 1\n3 = 4\n"
+stdout = "no solution"
+
+[[task.cases]]
+stdin = "2b + 4c = 3\na - b = 1/2\n0.1p = -0.25\na + b + c = 1\n"
+stdout = "a = 1/3\nb = -1/6\nc = 5/6\np = -5/2"
+
+[[task.cases]]
+stdin = "x + 2y - z = 1\n2x + 4y - 2z = 2\ny = z - 3\nx(2 - 5) = 9\n"
+stdout = "x = -3\ny = 7\nz = 10"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "unit-convert"
+prompt = """
+Convert between units. Read these lines from standard input. Definitions can come later than the lines that use them, and no
+definition needs itself.
+
+base NAME: a basic unit, such as "base m".
+unit NAME = NUMBER UNITS: another unit, such as "unit km = 1000 m" or "unit N = 1 kg*m/s^2".
+Every other line is a question: NUMBER UNITS to UNITS, such as "36 km/h to m/s".
+
+UNITS are names joined with * and /, without spaces. A name can be followed by ^ and a whole number, which can be negative. A / only
+divides by the name directly after it, so kg/m*s is the same as kg*s/m. UNITS can also start with the number 1, as in 1/s. Numbers
+can have decimals and are never negative.
+
+A question can start with several numbers with their units, which are added up, as in "5 ft 3 in to cm". It can also ask for several
+units, separated by spaces, as in "100 in to ft in". Then use as many whole units as possible of the first one, then of the second
+one and so on, and the last unit gets what is left.
+
+Answer every question in the order of the input with the numbers and the units as they are written in the question, such as "10 m/s"
+or "8 ft 4 in". Every unit that the question asks for is in the answer, also with the number 0. Calculate exactly, and only round the
+last number, to 4 decimals without trailing zeros. If a unit isn't known, print "unknown unit NAME" for the first one in the question
+from left to right, where you also look into the definition of each unit as you get to it. If the units don't measure the same thing,
+print "cannot convert".
+"""
+
+[[task.cases]]
+stdin = """
+base m
+base s
+unit km = 1000 m
+unit min = 60 s
+unit h = 60 min
+36 km/h to m/s
+2.5 h to min
+"""
+stdout = "10 m/s\n150 min"
+
+[[task.cases]]
+stdin = """
+base kg
+base m
+base s
+unit g = 0.001 kg
+unit cm = 0.01 m
+unit J = 1 N*m
+unit N = 1 kg*m/s^2
+unit dyn = 1 g*cm/s^2
+3 N to dyn
+2 J to kg*m^2*s^-2
+5 J/s to N
+4 N*s^2/kg to cm
+"""
+stdout = "300000 dyn\n2 kg*m^2*s^-2\ncannot convert\n400 cm"
+
+[[task.cases]]
+stdin = """
+unit ft = 12 in
+unit in = 2.54 cm
+unit yd = 3 ft
+5 ft 3 in to cm
+100 in to ft in
+200 cm to yd ft in
+1 yd to ft
+base cm
+"""
+stdout = "160.02 cm\n8 ft 4 in\n2 yd 0 ft 6.7402 in\n3 ft"
+
+[[task.cases]]
+stdin = """
+base m
+unit mile = 1609.344 m
+unit nmi = 1852 mtr
+3 mile to furlong
+2 foo to bar
+1 nmi to m
+1 mile 1 m to m
+1 m to mile
+"""
+stdout = "unknown unit furlong\nunknown unit foo\nunknown unit mtr\n1610.344 m\n0.0006 mile"
+
+[[task.cases]]
+stdin = """
+base s
+unit Hz = 1 1/s
+unit min = 60 s
+unit h = 3600 s
+120 1/min to Hz
+5 Hz to 1/min
+10000 s to h min s
+59.5 s to min s
+"""
+stdout = "2 Hz\n300 1/min\n2 h 46 min 40 s\n0 min 59.5 s"
+
+[[task.cases]]
+stdin = """
+base kg
+base m
+base s
+12 kg/m*s to kg*s/m
+12 kg/m*s to kg/m/s
+1 kg 2 m to kg
+3 m^2/m to m
+"""
+stdout = "12 kg*s/m\ncannot convert\ncannot convert\n3 m"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "recipe-scaler"
+prompt = """
+Usage: main.py FILE PEOPLE. Change the amounts of a recipe so that it is right for PEOPLE people. The first line of the file is
+"serves N", the number of people that the recipe is made for. Every other line is one ingredient: an amount, a unit and a name, such as
+"1 1/2 cup brown sugar" or "250 g butter". An amount is a whole number, a fraction such as 3/4, or both. Without a unit, as in "2 egg",
+the amount counts pieces. A line without an amount, such as "pepper", is only a name and is printed unchanged.
+
+The units belong to three families: tsp, tbsp and cup, where 1 tbsp is 3 tsp and 1 cup is 16 tbsp; g and kg; ml and l. Pieces are a
+family of their own. Lines with the same name and the same family are added up and printed where the first of them was.
+
+Work out the exact new amount first. Then choose the unit with that exact amount, and round after that:
+tsp, tbsp, cup: use cup if the amount is at least 1/4 cup, otherwise tbsp if it is at least 1 tbsp, and otherwise tsp. Round to the
+nearest quarter of a cup or of a tbsp, or to the nearest eighth of a tsp, but not to less than 1/8 tsp.
+g and ml: from 1000 on, use kg or l and round to 2 decimals. Otherwise round to whole numbers, but not to less than 1.
+Pieces: round up to a multiple of 1/2.
+When an amount is exactly in the middle, round up.
+
+Print amounts in cups, spoons and pieces as whole numbers and fully reduced fractions, such as "2", "3/4" or "1 1/2". Print kg and l with
+decimals, but without trailing zeros, such as "1.3". Otherwise the lines look like in the recipe, without the serves line.
+"""
+
+[[task.cases]]
+args = ["r.txt", "6"]
+files = { "r.txt" = "serves 4\n1 cup flour\n2 tsp salt\n3 egg\n250 g butter\npepper\n" }
+stdout = "1 1/2 cup flour\n1 tbsp salt\n4 1/2 egg\n375 g butter\npepper"
+
+[[task.cases]]
+args = ["r.txt", "1"]
+files = { "r.txt" = "serves 6\n1 cup milk\n1/2 tsp yeast\n1 egg\n2 kg potatoes\n1 l cold water\n" }
+stdout = "2 3/4 tbsp milk\n1/8 tsp yeast\n1/2 egg\n333 g potatoes\n167 ml cold water"
+
+[[task.cases]]
+args = ["r.txt", "2"]
+files = { "r.txt" = "serves 2\n1/4 cup sugar\n2 tbsp sugar\n1 egg\n100 g sugar\n2 egg\n1 1/2 tsp sugar\n" }
+stdout = "1/2 cup sugar\n3 egg\n100 g sugar"
+
+[[task.cases]]
+args = ["r.txt", "10"]
+files = { "r.txt" = "serves 3\n400 g rice\n900 ml stock\n300 g dal\n1 g saffron\n299 g peas\n390 g lamb\n" }
+stdout = "1.33 kg rice\n3 l stock\n1 kg dal\n3 g saffron\n997 g peas\n1.3 kg lamb"
+
+[[task.cases]]
+args = ["r.txt", "1"]
+files = { "r.txt" = "serves 2\n1 g gold\n3/4 tsp cumin\n5 tsp oil\n7 tbsp jam\n8 tbsp nuts\n1 1/4 tbsp honey\n" }
+stdout = "1 g gold\n3/8 tsp cumin\n2 1/2 tsp oil\n3 1/2 tbsp jam\n1/4 cup nuts\n1 7/8 tsp honey"
+
+[[task.cases]]
+args = ["r.txt", "5"]
+files = { "r.txt" = "serves 8\n3 cup oats\n2 lemon\nbay leaf\n1 cup brown sugar\n1/2 cup brown sugar\n1/3 cup cream\n" }
+stdout = "2 cup oats\n1 1/2 lemon\nbay leaf\n1 cup brown sugar\n3 1/4 tbsp cream"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "line-editor"
+prompt = """
+Simulate a text editor that has a single line of text, which is empty at the start. Read commands from standard input, one per line:
+
+type TEXT: insert TEXT at the cursor. TEXT is everything after the first space.
+left N and right N: move the cursor N characters, but not past the ends of the text. If something is selected, the first of these N
+steps only ends the selection and puts the cursor at its left end (for left) or at its right end (for right).
+home and end: put the cursor at the start or the end of the text and end the selection.
+select N: move the cursor N characters to the right, or to the left if N is negative, but not past the ends. The text between
+the place where the selection began and the cursor is now selected. Several select commands in a row change the same selection.
+back N: delete the N characters to the left of the cursor, or all of them if there are fewer. If something is selected, delete only
+the selected text instead.
+copy: remember the selected text. cut: remember it and delete it. Without a selection, both do nothing.
+paste: insert the text that was remembered last. If there is none, do nothing.
+undo: take back the last change. redo: bring back the change that was taken back last.
+show: print the text with | at the cursor. Selected text is put between [ and ], with the cursor inside of them, such as "a[|bc]d" or
+"a[bc|]d".
+
+type and paste replace the selected text if there is some. After a change nothing is selected, and the cursor is behind the
+inserted text or where the text was deleted.
+
+The commands type, back, cut and paste make a change, except when they do nothing. type commands that follow each other directly, or with
+only show between them, are one change together. undo brings back the text, the cursor and the selection from before the
+change, and redo those from after it. A new change clears everything that could be brought back with redo. undo and redo don't affect
+the remembered text, and they do nothing if there is nothing to take or bring back.
+"""
+
+[[task.cases]]
+stdin = """
+type hello world
+left 5
+type big-
+show
+home
+type >
+show
+end
+back 3
+show
+"""
+stdout = """
+hello big-|world
+>|hello big-world
+>hello big-wo|
+"""
+
+[[task.cases]]
+stdin = """
+type abcdef
+left 2
+select -2
+show
+type XY
+show
+select -1
+copy
+home
+paste
+show
+"""
+stdout = "ab[|cd]ef\nabXY|ef\nY|abXYef"
+
+[[task.cases]]
+stdin = """
+type abcdef
+home
+right 1
+select 3
+show
+left 1
+show
+select 3
+right 2
+show
+select 2
+left 3
+show
+"""
+stdout = "a[bcd|]ef\na|bcdef\nabcde|f\nabc|def"
+
+[[task.cases]]
+stdin = """
+type ab
+type cd
+show
+type ef
+undo
+show
+redo
+show
+undo
+type x
+redo
+show
+undo
+undo
+show
+"""
+stdout = "abcd|\n|\nabcdef|\nx|\n|"
+
+[[task.cases]]
+stdin = """
+type one two
+select -3
+cut
+show
+paste
+paste
+show
+undo
+undo
+undo
+show
+redo
+show
+paste
+show
+"""
+stdout = "one |\none twotwo|\none [|two]\none |\none two|"
+
+[[task.cases]]
+stdin = """
+type a
+back 1
+undo
+home
+back 2
+paste
+cut
+redo
+show
+undo
+show
+"""
+stdout = "|\na|"
+
+[[task.cases]]
+stdin = """
+type ab
+left 1
+type X
+type Y
+undo
+show
+undo
+show
+"""
+stdout = "a|b\n|"
+
+[[task.cases]]
+stdin = """
+type abcdef
+select -4
+select 1
+show
+back 3
+show
+select 5
+select -5
+back 1
+show
+"""
+stdout = "abc[|def]\nabc|\n|"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "kv-transactions"
+prompt = """
+Simulate a small key-value store with transactions. Read commands from standard input, one per line. Keys and values are single words,
+and the clock starts at 0 seconds.
+
+set KEY VALUE: store a value. set KEY VALUE SECONDS: the same, but the key disappears after this many seconds. A key that is stored at
+second 5 for 10 seconds is still there at second 14 and gone at second 15. Every set replaces the value and also the time limit of the
+key.
+add KEY N: add the whole number N, which can be negative, to the value and print the result. The time limit of the key stays as it
+is. A key that isn't there counts as 0 and gets no time limit. If the value isn't a whole number, print "not a number" and change
+nothing.
+get KEY: print the value.
+ttl KEY: print the number of seconds that the key has left, or "forever" without a time limit.
+delete KEY: remove the key and print "deleted".
+get, ttl and delete print "nothing" if the key isn't there.
+count VALUE: print how many keys have this value.
+keys: print all keys in alphabetical order with spaces between them, or "nothing" if there are none.
+wait SECONDS: let the time pass.
+begin: start a transaction. Transactions can be inside each other.
+commit: end the innermost transaction and keep its changes. They then belong to the transaction around it, if there is one.
+rollback: end the innermost transaction and undo everything that happened to the keys since its begin. The clock isn't turned back, so
+a key comes back with its old time limit, and not at all if this time is over by now.
+commit and rollback print "no transaction" if there is none. Otherwise they print nothing, just like set, wait and begin.
+"""
+
+[[task.cases]]
+stdin = """
+set a 1
+get a
+get b
+set b 1
+count 1
+delete a
+delete a
+count 1
+keys
+"""
+stdout = "1\nnothing\n2\ndeleted\nnothing\n1\nb"
+
+[[task.cases]]
+stdin = """
+begin
+set a 1
+begin
+set a 2
+delete b
+get a
+rollback
+get a
+commit
+get a
+commit
+rollback
+"""
+stdout = "nothing\n2\n1\n1\nno transaction\nno transaction"
+
+[[task.cases]]
+stdin = """
+set k v 10
+wait 9
+get k
+ttl k
+wait 1
+get k
+ttl k
+set k v 5
+set k w
+wait 100
+get k
+ttl k
+"""
+stdout = "v\n1\nnothing\nnothing\nw\nforever"
+
+[[task.cases]]
+stdin = """
+set s old 10
+begin
+set s new
+wait 4
+ttl s
+rollback
+ttl s
+get s
+begin
+delete s
+wait 6
+rollback
+get s
+keys
+"""
+stdout = "forever\n6\nold\ndeleted\nnothing\nnothing"
+
+[[task.cases]]
+stdin = """
+add n 5
+add n -7
+set t x
+add t 1
+set m 10 5
+add m 1
+ttl m
+wait 5
+add m 1
+ttl m
+count 1
+"""
+stdout = "5\n-2\nnot a number\n11\n5\n1\nforever\n1"
+
+[[task.cases]]
+stdin = """
+set a 1
+begin
+begin
+set a 2
+set b 3
+commit
+count 3
+rollback
+get a
+get b
+begin
+set c 1 3
+commit
+keys
+wait 3
+count 1
+"""
+stdout = "1\n1\nnothing\na c\n1"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "disk-blocks"
+prompt = """
+Simulate how files are stored on a small disk. Read commands from standard input, one per line. The first one is "disk N": the disk has N
+blocks, numbered from 0, and all of them are free. A free area is a group of free blocks next to each other that can't be made longer.
+
+save NAME SIZE: store a file with SIZE blocks by this rule: if there are free areas that are big enough, take the smallest of them, and
+use its first blocks. Otherwise fill the largest free area completely, and store the rest of the file by the same rule again. If
+several areas have the same size, the one with the lowest block number comes first. If the file already exists, its old blocks are
+freed before this. If there aren't enough free blocks even then, print "NAME: no space" and leave everything as it was.
+delete NAME: free all blocks of the file and print "NAME: deleted".
+show NAME: print where the file is.
+compact: move the files to the start of the disk without gaps, in the order of the lowest block number that each of them has now. Every
+file is then in one piece. Print "N files moved", where N is the number of files for which show now prints something else than before.
+map: print the whole disk.
+
+save and show print "NAME: BLOCKS", with the parts of the file in the order in which the file uses them. A part with several blocks is
+written like 4-7 and a part with one block like 4, and there are spaces between the parts, such as "a: 6-9 0". delete and show print
+"NAME: not found" if the file doesn't exist.
+
+map prints one line with the owner and the blocks of every piece of the disk from left to right, separated by a comma and a space.
+Free areas are called free, for example "a 0-2, free 3, b 4-9". No file has the name free.
+"""
+
+[[task.cases]]
+stdin = """
+disk 10
+save a 3
+save b 2
+save c 3
+delete b
+save d 1
+map
+"""
+stdout = """
+a: 0-2
+b: 3-4
+c: 5-7
+b: deleted
+d: 3
+a 0-2, d 3, free 4, c 5-7, free 8-9
+"""
+
+[[task.cases]]
+stdin = """
+disk 10
+save a 2
+save b 2
+save c 2
+save d 2
+delete a
+delete c
+save e 5
+map
+"""
+stdout = """
+a: 0-1
+b: 2-3
+c: 4-5
+d: 6-7
+a: deleted
+c: deleted
+e: 0-1 4-5 8
+e 0-1, b 2-3, e 4-5, d 6-7, e 8, free 9
+"""
+
+[[task.cases]]
+stdin = """
+disk 6
+save a 4
+save b 3
+save a 6
+save a 7
+show a
+save b 1
+save a 2
+save b 1
+show b
+"""
+stdout = """
+a: 0-3
+b: no space
+a: 0-5
+a: no space
+a: 0-5
+b: no space
+a: 0-1
+b: 2
+b: 2
+"""
+
+[[task.cases]]
+stdin = """
+disk 12
+save a 4
+save x 1
+save b 2
+save y 1
+delete a
+delete b
+save c 2
+save d 3
+map
+"""
+stdout = """
+a: 0-3
+x: 4
+b: 5-6
+y: 7
+a: deleted
+b: deleted
+c: 5-6
+d: 0-2
+d 0-2, free 3, x 4, c 5-6, y 7, free 8-11
+"""
+
+[[task.cases]]
+stdin = """
+disk 10
+save a 2
+save b 2
+save c 2
+delete a
+save d 5
+compact
+map
+show d
+compact
+"""
+stdout = """
+a: 0-1
+b: 2-3
+c: 4-5
+a: deleted
+d: 6-9 0
+3 files moved
+d 0-4, b 5-6, c 7-8, free 9
+d: 0-4
+0 files moved
+"""
+
+[[task.cases]]
+stdin = """
+disk 3
+map
+show q
+delete q
+save z 3
+map
+delete z
+compact
+"""
+stdout = """
+free 0-2
+q: not found
+q: not found
+z: 0-2
+z 0-2
+z: deleted
+0 files moved
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "patch-apply"
+prompt = """
+Usage: main.py PATCH. Change text files in the current folder as a patch file describes it. The patch consists of parts, and each of them
+starts with one of these lines:
+
+file NAME: change a file. One or more hunks follow. A hunk starts with a line "at N". All its other lines start with a space, - or +, and
+what comes after this character is the text of one line. The lines with a space or - are the old lines of the hunk, and the lines with a
+space or + are its new lines. Applying the hunk puts its new lines in the place of its old lines.
+new NAME: create a file. Only lines with + follow, which are its text.
+delete NAME: delete a file.
+
+The hunks of a file are applied one after the other, each to the result of the ones before. The old lines have to be in the file
+directly below each other and exactly the same. N is the number of the line in the original file where they should start, counted from 1.
+Because of earlier hunks of this file they may have moved, so add the number of lines that those have added, and subtract the
+number that they have removed. If the old lines don't start at this line, take the nearest place above or below where they
+do, and the upper one if two are equally near. A hunk without old lines puts its new lines in front of the line with this number, or at
+the end if there is no such line.
+
+Print one line for every part: "NAME: changed", "NAME: created" or "NAME: deleted". If a part isn't possible, leave the file exactly
+as it was, print one of these instead and go on with the next part: "NAME: hunk K failed" if the old lines of a hunk are nowhere in the
+file, where K counts the hunks of this part from 1; "NAME: not found" if a file to change or delete doesn't exist; "NAME: already exists"
+for a new file. If there was any such problem, stop with exit code 1 at the end.
+"""
+
+[[task.cases]]
+steps = [
+  { files = { "notes.txt" = "one\ntwo\nthree\nfour\n", "p.txt" = "file notes.txt\nat 2\n two\n-three\n+THREE\n+3.5\n" }, args = ["p.txt"], stdout = "notes.txt: changed", files_after = { "notes.txt" = "one\ntwo\nTHREE\n3.5\nfour\n" } },
 ]
 
-[[task]]
-id = "word-frequency"
-prompt = """
-Usage: main.py N. Read text from standard input and print the N most common words as "WORD COUNT", one per
-line, highest count first and alphabetical when tied. Words are in lower case and made of letters, and may
-contain apostrophes between letters, as in "don't". Everything else separates words. Leave out the words
-a, an, and, the, of, to and in.
-"""
-cases = [
-  { args = ["3"], stdin = "The cat and the dog. Cat's cat! DOG, don't 'quote' dog-cat", stdout = "cat 3\ndog 3\ncat's 1" },
-  { args = ["5"], stdin = "the a of to", stdout = "" },
-  { args = ["2"], stdin = "b2b b", stdout = "b 3" },
+[[task.cases]]
+steps = [
+  { files = { "f.txt" = "a\nb\nx\nc\nx\nd\nx\n", "p.txt" = "file f.txt\nat 1\n+top\n+top2\nat 4\n-x\n+y\n" }, args = ["p.txt"], stdout = "f.txt: changed", files_after = { "f.txt" = "top\ntop2\na\nb\ny\nc\nx\nd\nx\n" } },
 ]
 
-[[task]]
-id = "number-words"
-prompt = """
-Usage: main.py N. Print a whole number from -999999 to 999999 in English words, like "forty-two",
-"one hundred five" and "minus twelve thousand three hundred forty". Don't use "and" or commas. If the
-argument is not a whole number in that range, print "Out of range" to standard error and exit with
-code 1.
+[[task.cases]]
+[[task.cases.steps]]
+args = ["p.txt"]
+stdout = """
+a.txt: hunk 2 failed
+b.txt: changed
+c.txt: created
+a.txt: already exists
+zz.txt: not found
+b.txt: deleted
 """
-cases = [
-  { args = ["0"], stdout = "zero" },
-  { args = ["42"], stdout = "forty-two" },
-  { args = ["-12340"], stdout = "minus twelve thousand three hundred forty" },
-  { args = ["999015"], stdout = "nine hundred ninety-nine thousand fifteen" },
-  { args = ["1000000"], exit = 1 },
+exit = 1
+files_after = { "a.txt" = "1\n2\n3\n", "c.txt" = "hello\nworld\n" }
+missing_after = ["b.txt", "zz.txt"]
+[task.cases.steps.files]
+"a.txt" = "1\n2\n3\n"
+"b.txt" = "x\n"
+"p.txt" = """
+file a.txt
+at 1
+-1
++one
+at 3
+-9
++nine
+file b.txt
+at 5
+-x
++z
+new c.txt
++hello
++world
+new a.txt
++no
+delete zz.txt
+delete b.txt
+"""
+
+[[task.cases]]
+steps = [
+  { files = { "g.txt" = "-x\nat 1\nend\n", "p.txt" = "file g.txt\nat 1\n--x\n+file y\n at 1\n+at 2\n" }, args = ["p.txt"], stdout = "g.txt: changed", files_after = { "g.txt" = "file y\nat 1\nat 2\nend\n" } },
 ]
 
-[[task]]
-id = "tic-tac-toe"
-prompt = """
-Read a tic-tac-toe board from standard input: three lines of three characters, each X, O or a dot for an
-empty square. X always starts. Print "X wins", "O wins", "draw", "X to move" or "O to move". If the board can't
-happen in a real game (wrong number of moves, two winners, or play continued after a win), print
-"impossible".
-"""
-cases = [
-  { stdin = "XXX\nOO.\n...\n", stdout = "X wins" },
-  { stdin = "XOX\nXOO\nOXX\n", stdout = "draw" },
-  { stdin = "X..\n.O.\n...\n", stdout = "X to move" },
-  { stdin = "XXX\nOOO\n...\n", stdout = "impossible" },
-  { stdin = "XXX\nOO.\nO..\n", stdout = "impossible" },
-  { stdin = "X..\n...\n...\n", stdout = "O to move" },
+[[task.cases]]
+steps = [
+  { files = { "h.txt" = "a\nb\nc\nd\ne\n", "p.txt" = "file h.txt\nat 1\n-a\n-b\nat 4\n d\n+D\nat 6\n+f\n" }, args = ["p.txt"], stdout = "h.txt: changed", files_after = { "h.txt" = "c\nd\nD\ne\nf\n" } },
 ]
 
-[[task]]
-id = "life"
-prompt = """
-Usage: main.py STEPS. Read a grid for Conway's Game of Life from standard input, with # for a live cell and
-a dot for a dead one. Cells outside the grid are always dead. Print the grid after STEPS generations. If the
-grid stops changing earlier, print it followed by a line "stable after N", where N is the first generation
-that looks the same as the one after it. N can be 0. Print that line only if N is less than STEPS.
-"""
-cases = [
-  { args = ["1"], stdin = ".....\n..#..\n..#..\n..#..\n.....\n", stdout = ".....\n.....\n.###.\n.....\n....." },
-  { args = ["5"], stdin = "##\n##\n", stdout = "##\n##\nstable after 0" },
-  { args = ["3"], stdin = "#..\n...\n...\n", stdout = "...\n...\n...\nstable after 1" },
+[[task.cases]]
+steps = [
+  { files = { "k.txt" = "p\nq\np\nq\nr\n", "m.txt" = "1\n", "p.txt" = "file k.txt\nat 1\n p\n q\n-r\nfile m.txt\nat 2\n+2\nat 2\n+3\n" }, args = ["p.txt"], stdout = "k.txt: changed\nm.txt: changed", files_after = { "k.txt" = "p\nq\np\nq\n", "m.txt" = "1\n2\n3\n" } },
 ]
 
+# ------------------------------------------------------------------------------------------------
 [[task]]
-id = "ledger"
+id = "minesweeper"
 prompt = """
-Read bank commands from standard input, one per line: "deposit NAME AMOUNT", "withdraw NAME AMOUNT" or
-"transfer FROM TO AMOUNT". Amounts are whole numbers above 0. Accounts start at 0 and are created by their
-first deposit or incoming transfer. A withdrawal or transfer that would make a balance negative, and any
-line that isn't a valid command, is rejected and changes nothing: print "line N rejected". At the end print
-"NAME BALANCE" for every account, sorted by name. Count lines from 1.
-"""
-cases = [
-  { stdin = "deposit ali 100\ntransfer ali sara 30\nwithdraw sara 50\nwithdraw ali 70\n", stdout = "line 3 rejected\nali 0\nsara 30" },
-  { stdin = "deposit ali -5\nfly ali 5\ntransfer bob ali 1\n", stdout = "line 1 rejected\nline 2 rejected\nline 3 rejected" },
-]
+Play a game of Minesweeper. The first line of standard input has the width and the height of the field. Then comes the field, one line
+per row, with * for a mine and . for an empty square. After that there is one command per line. X counts the columns from 1 at the
+left, and Y counts the rows from 1 at the top. The neighbours of a square are the up to 8 squares around it.
 
-[[task]]
-id = "duration"
-prompt = """
-Usage: main.py TEXT. If TEXT is a whole number of seconds (0 or more), print it as a duration like "1d 2h 3m 4s",
-leaving out the parts that are zero, and "0s" for 0. If TEXT is a duration in that style, print the number of
-seconds. Spaces between the parts are optional. The units must appear in the order d, h, m, s, at most once
-each. Anything else prints "Invalid" to standard error and exits with code 1.
-"""
-cases = [
-  { args = ["93784"], stdout = "1d 2h 3m 4s" },
-  { args = ["3600"], stdout = "1h" },
-  { args = ["0"], stdout = "0s" },
-  { args = ["1h30m"], stdout = "5400" },
-  { args = ["5m 1h"], exit = 1 },
-  { args = ["abc"], exit = 1 },
-]
+open X Y: open a square. Nothing happens if it is already open or has a flag. If the first square that is opened in the game has a mine,
+then before it is opened this mine moves to the first empty square, looking through the rows from the top and through each row from
+the left. An open square has a number, which is how many of its neighbours have a mine. When a square with the number 0 is opened, all
+its neighbours that are closed and have no flag are opened too, and so on.
+flag X Y: put a flag on a closed square, or take it away if there is one. Nothing happens on an open square.
+chord X Y: if the square is open and exactly as many of its neighbours have a flag as its number says, open all its neighbours that
+are closed and have no flag, even if some of them have a mine. Otherwise nothing happens.
+show: print the field, one line per row.
 
-[[task]]
-id = "semver-sort"
-prompt = """
-Read one semantic version per line from standard input, like 1.4.0 or 2.0.0-beta.2, and print them from
-lowest to highest following the precedence rules of Semantic Versioning 2.0.0. There is no build metadata.
-Skip blank lines. Leave out lines that aren't valid versions and, after the list, print "skipped: N" if there
-were any.
-"""
-cases = [
-  { stdin = "1.10.0\n1.2.0\n1.2.0-rc.1\n", stdout = "1.2.0-rc.1\n1.2.0\n1.10.0" },
-  { stdin = "1.0.0-beta.11\n1.0.0-beta.2\n1.0.0-alpha.beta\n1.0.0-alpha.1\n1.0.0-alpha\n", stdout = "1.0.0-alpha\n1.0.0-alpha.1\n1.0.0-alpha.beta\n1.0.0-beta.2\n1.0.0-beta.11" },
-  { stdin = "1.0\n01.0.0\n\n1.0.0\n", stdout = "1.0.0\nskipped: 2" },
-]
+If a command opens a mine, print "lost". Otherwise, if all squares without a mine are open after a command, print "won". After that the
+game is over, and all commands except show do nothing.
 
-[[task]]
-id = "cidr"
-prompt = """
-Usage: main.py CIDR [ADDRESS]. CIDR is an IPv4 network such as 192.168.1.77/26. The address part can be any
-address in the network. Without ADDRESS, print four lines: "network: A", "broadcast: A", "mask: A" and
-"addresses: N", where N counts every address, including network and broadcast. With ADDRESS, print "yes" if
-it is in the network and "no" otherwise. If an argument is not valid, print "Invalid" to standard error and
-exit with code 1.
+show prints # for a closed square, F for a flag, . for an open square with the number 0, and the number for other open squares. In a
+lost game it also shows * for every mine that was opened, + for every other mine without a flag, and X for a flag on a square that
+has no mine.
 """
-cases = [
-  { args = ["192.168.1.77/26"], stdout = "network: 192.168.1.64\nbroadcast: 192.168.1.127\nmask: 255.255.255.192\naddresses: 64" },
-  { args = ["10.0.0.0/8", "10.200.3.4"], stdout = "yes" },
-  { args = ["10.1.0.0/16", "10.2.0.1"], stdout = "no" },
-  { args = ["10.0.0.0/33"], exit = 1 },
-]
 
-[[task]]
-id = "template"
-prompt = """
-Usage: main.py TEMPLATE VALUES.json. Print the template file with every {{name}} replaced by its value from the
-JSON object. Spaces inside the braces are allowed. {{name|text}} uses "text" when the name is missing.
-{{name|upper}} is not special: "upper" is the default text. A missing name without a default prints
-"Missing: NAME" to standard error for each different missing name, in order of appearance, and exits with
-code 1 without printing the template. Print numbers as they are in the JSON. Leave braces inside an inserted
-value alone.
+[[task.cases]]
+stdin = """
+4 3
+*...
+....
+...*
+open 4 1
+show
 """
-cases = [
-  { files = { "t.txt" = "Hi {{ name }}, you owe {{due}}. {{note|Thanks}}", "v.json" = '{"name": "Ali", "due": 12.5}' }, args = ["t.txt", "v.json"], stdout = "Hi Ali, you owe 12.5. Thanks" },
-  { files = { "t.txt" = "{{a|x y}}{{a}}", "v.json" = '{"a": "{{b}}"}' }, args = ["t.txt", "v.json"], stdout = "{{b}}{{b}}" },
-  { files = { "t.txt" = "{{a}} {{b}}", "v.json" = '{"b": 1}' }, args = ["t.txt", "v.json"], exit = 1 },
-]
+stdout = """
+#1..
+#111
+####
+"""
 
-[[task]]
-id = "config-diff"
-prompt = """
-Usage: main.py OLD NEW. Both files have KEY=VALUE lines. Blank lines and lines starting with # are ignored.
-Compare them and print one line per difference, sorted by key: "+ KEY=VALUE" for an added key, "- KEY=VALUE"
-for a removed key and "~ KEY: OLD -> NEW" for a changed value. Exit with code 1 if there are differences.
-Without differences print "same" and exit with code 0.
+[[task.cases]]
+stdin = """
+3 2
+**.
+...
+open 1 1
+show
+open 3 1
+show
 """
-cases = [
-  { files = { "a" = "HOST=x\nPORT=80\n# c\nOLD=1\n", "b" = "PORT=81\nHOST=x\nNEW=a=b\n" }, args = ["a", "b"], stdout = "+ NEW=a=b\n- OLD=1\n~ PORT: 80 -> 81", exit = 1 },
-  { files = { "a" = "A=1\n\nB=2\n", "b" = "B=2\n# note\nA=1" }, args = ["a", "b"], stdout = "same" },
-]
+stdout = """
+1##
+###
+lost
+1+*
+###
+"""
 
-[[task]]
-id = "quiz"
-prompt = """
-Usage: main.py QUIZ.json. The file holds a list of objects with "question" and "answer". Print each question on
-its own line and read the answer from standard input. Compare answers ignoring upper and lower case and outer
-spaces. Print "Correct" or "Wrong: ANSWER" with the right answer after each one. At the end print
-"Score: N/TOTAL (P%)" with the percentage rounded down. If the input ends early, count the remaining
-questions as wrong without asking them.
+[[task.cases]]
+stdin = """
+3 3
+*..
+...
+..*
+open 2 2
+flag 1 1
+chord 2 2
+flag 3 3
+chord 2 2
+show
 """
-cases = [
-  { files = { "q.json" = '[{"question": "2+2?", "answer": "4"}, {"question": "Capital of Pakistan?", "answer": "Islamabad"}, {"question": "Sky?", "answer": "Blue"}]' }, args = ["q.json"], stdin = "4\n ISLAMABAD \nred\n", stdout = "2+2?\nCorrect\nCapital of Pakistan?\nCorrect\nSky?\nWrong: Blue\nScore: 2/3 (66%)" },
-]
+stdout = """
+won
+F1.
+121
+.1F
+"""
 
-[[task]]
-id = "statistics"
-prompt = """
-Read numbers from standard input, separated by any whitespace. Print five lines: "count: N", "mean: X",
-"median: X", "mode: X" and "stdev: X". The mode is the most common number, and the smallest one when tied.
-The standard deviation is the sample standard deviation, or 0 for a single number. Round to 3 decimals and
-leave out trailing zeros and a trailing decimal point. If there are no numbers, or something isn't a
-number, print "Invalid input" to standard error and exit with code 1.
+[[task.cases]]
+stdin = """
+3 3
+*..
+...
+...
+open 2 2
+flag 2 1
+chord 2 2
+flag 1 1
+show
 """
-cases = [
-  { stdin = "2 4 4 4 5 5 7 9\n", stdout = "count: 8\nmean: 5\nmedian: 4.5\nmode: 4\nstdev: 2.138" },
-  { stdin = "3\n1\n2.5", stdout = "count: 3\nmean: 2.167\nmedian: 2.5\nmode: 1\nstdev: 1.041" },
-  { stdin = "7", stdout = "count: 1\nmean: 7\nmedian: 7\nmode: 7\nstdev: 0" },
-  { stdin = "1 x", exit = 1 },
-]
+stdout = """
+lost
+*X.
+11.
+...
+"""
 
-[[task]]
-id = "page-ranges"
-prompt = """
-Usage: main.py expand TEXT or main.py compress TEXT. "expand" turns page ranges like "1-3,7,5-6" into the sorted list of
-distinct pages "1,2,3,5,6,7". "compress" turns a list of pages, in any order and with repeats, into the shortest
-ranges, writing two neighbouring pages as a list, like "1,2", and three or more as a range, like "1-3". Spaces
-around numbers, commas and dashes are allowed in the input. Pages are 1 or higher. If the text isn't valid, or a
-range runs backwards, print "Invalid" to standard error and exit with code 1.
+[[task.cases]]
+stdin = """
+4 1
+...*
+flag 2 1
+open 1 1
+show
+open 2 1
+flag 2 1
+chord 1 1
+show
+flag 4 1
+show
 """
-cases = [
-  { args = ["expand", "1-3, 7,5 - 6,2"], stdout = "1,2,3,5,6,7" },
-  { args = ["compress", "7,1,2,3,10,11,3"], stdout = "1-3,7,10,11" },
-  { args = ["expand", "5-3"], exit = 1 },
-  { args = ["compress", "0,1"], exit = 1 },
-]
+stdout = """
+.F##
+won
+..1#
+..1#
+"""
+
+[[task.cases]]
+stdin = """
+5 4
+.....
+..*..
+.....
+*....
+open 5 4
+flag 5 4
+show
+open 1 1
+show
+"""
+stdout = """
+###1.
+###1.
+#211.
+#1...
+.1#1.
+.1#1.
+1211.
+#1...
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "ranked-vote"
+prompt = """
+Count an election in which the voters rank the candidates. The first line of standard input is "candidates: NAME, NAME, ...". Every
+other line is a group of equal ballots, such as "12: Sara > Ali Khan > Bilal": 12 voters want Sara most, then Ali Khan, then Bilal. A
+ballot doesn't have to rank all candidates, and it can be empty, as in "3:". Names can consist of several words.
+
+A place on a ballot can have several names with = between them, as in "Ali = Sara > Bilal". Clean up every ballot before you count. Take
+away all names that aren't candidates, and then every name that already appeared further left on the same ballot. Places without a
+name are skipped. If a place still has two or more names after that, the ranking ends before this place.
+
+Count in rounds. In every round each ballot counts for the highest candidate on it who is still in the race. A ballot without such a
+candidate is exhausted. For every round print a line like "Round 2: Sara 14, Ali Khan 9, exhausted 3" with all candidates who are still in
+the race. Whoever has the most votes comes first, and candidates with equal votes have the order of the candidate list. Then print one of
+these lines:
+"NAME wins" if a candidate has more than half of the votes of this round, without the exhausted ballots. The count ends.
+"no winner" if all ballots are exhausted. The count ends.
+"NAME drops out" otherwise, for the candidate with the fewest votes. If several have the fewest votes, keep only those of them who
+had the fewest votes in the round before, then in the round before that, and so on back to the first round. If there are still
+several, it is the one of them who comes last in the candidate list. Then the next round starts.
+"""
+
+[[task.cases]]
+stdin = """
+candidates: Ali, Sara, Bilal
+4: Ali > Bilal
+3: Sara > Bilal
+2: Bilal > Sara
+"""
+stdout = """
+Round 1: Ali 4, Sara 3, Bilal 2, exhausted 0
+Bilal drops out
+Round 2: Sara 5, Ali 4, exhausted 0
+Sara wins
+"""
+
+[[task.cases]]
+stdin = """
+candidates: Ali Khan, Sara, Bilal
+4: Ali Khan
+3: Sara
+3: Bilal > Nobody > Sara
+2:
+"""
+stdout = """
+Round 1: Ali Khan 4, Sara 3, Bilal 3, exhausted 2
+Bilal drops out
+Round 2: Sara 6, Ali Khan 4, exhausted 2
+Sara wins
+"""
+
+[[task.cases]]
+stdin = """
+candidates: Ali, Bilal, Sara, Dua
+6: Sara > Ali
+3: Ali > Bilal
+4: Bilal
+1: Dua > Ali
+1: Dua
+"""
+stdout = """
+Round 1: Sara 6, Bilal 4, Ali 3, Dua 2, exhausted 0
+Dua drops out
+Round 2: Sara 6, Ali 4, Bilal 4, exhausted 1
+Ali drops out
+Round 3: Bilal 7, Sara 6, exhausted 2
+Bilal wins
+"""
+
+[[task.cases]]
+stdin = """
+candidates: Ali, Sara, Bilal
+3: Ali = Sara > Bilal
+2: Bilal > Bilal > Sara
+4: Zed = Sara > Ali
+3: Ali > Ali = Bilal > Sara
+1: Sara > Ali = Bilal
+"""
+stdout = """
+Round 1: Sara 5, Ali 3, Bilal 2, exhausted 3
+Bilal drops out
+Round 2: Sara 7, Ali 3, exhausted 3
+Sara wins
+"""
+
+[[task.cases]]
+stdin = """
+candidates: Ali, Sara
+2: Ali
+2: Sara
+"""
+stdout = """
+Round 1: Ali 2, Sara 2, exhausted 0
+Sara drops out
+Round 2: Ali 2, exhausted 2
+Ali wins
+"""
+
+[[task.cases]]
+stdin = """
+candidates: Ali, Sara
+3:
+1: Zed > Ali = Sara
+"""
+stdout = "Round 1: Ali 0, Sara 0, exhausted 4\nno winner"
+
+[[task.cases]]
+stdin = """
+candidates: Bilal, Ali, Sara, Dua, Eman
+8: Sara
+5: Ali > Bilal
+4: Bilal > Ali
+1: Eman > Bilal > Sara
+1: Dua > Ali
+1: Dua > Bilal
+1: Dua
+"""
+stdout = """
+Round 1: Sara 8, Ali 5, Bilal 4, Dua 3, Eman 1, exhausted 0
+Eman drops out
+Round 2: Sara 8, Bilal 5, Ali 5, Dua 3, exhausted 0
+Dua drops out
+Round 3: Sara 8, Bilal 6, Ali 6, exhausted 1
+Bilal drops out
+Round 4: Ali 10, Sara 9, exhausted 2
+Ali wins
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "tennis-score"
+prompt = """
+Keep the score of a tennis match. The first line of standard input has the names of the two players with a space between them. The
+first one serves first. Every other line has one or more letters, one for each point: A if the first player wins the point, and B if
+the second one does.
+
+Game: a player who has at least 4 points and at least 2 more than the other one wins the game.
+Set: a player who has at least 6 games and at least 2 more than the other one wins the set. At 6-6 a tie-break decides the set. It is
+won with at least 7 points and at least 2 more than the other player, and the set ends 7-6.
+Match: a player who has won two sets wins the match. If both have won one set, they only play one more tie-break instead of a third
+set. It is won with at least 10 points and at least 2 more than the other player.
+Serve: the players take turns, one game each. In a tie-break the player whose turn it is serves the first point, and after that they
+take turns with two points each, beginning with the other player. The whole tie-break counts as a game of the player who served
+its first point, also for the set that follows.
+
+After every line with points, print the score in parts with " | " between them. Numbers of the first player always come first.
+1. The finished sets with spaces between them, such as "6-4 3-6". A set that ended 7-6 or 6-7 also shows how many points its loser had
+in the tie-break, such as "7-6(5)". This part is left out as long as no set is finished.
+2. The games of the current set, such as "3-2". This part is left out in the tie-break that replaces the third set.
+3. The points of the current game. The first three points of a player are called 15, 30 and 40, so this is for example "0-0" or "30-15". If
+both players have at least 3 points, print "deuce" when they have equally many, and "advantage NAME" when one of them has one more. In
+a tie-break print the plain number of points, such as "5-6".
+4. "NAME serves" for the player who serves the next point.
+When the match is over, print only the finished sets and "NAME wins". The tie-break that replaced the third set is shown with its points,
+such as "6-4 3-6 10-8 | Sara wins". Further points don't count.
+
+At the end of the input print one more line for each player, such as "Sara: 2 of 5 break points". A point is a break point for the player
+who isn't serving if that player wins the game by winning this point. Here Sara had 5 of them and won 2. Tie-breaks have no break
+points.
+"""
+
+[[task.cases]]
+stdin = """
+Sara Ali
+AAB
+BB
+A
+B
+B
+"""
+stdout = """
+0-0 | 30-15 | Sara serves
+0-0 | 30-40 | Sara serves
+0-0 | deuce | Sara serves
+0-0 | advantage Ali | Sara serves
+0-1 | 0-0 | Ali serves
+Sara: 0 of 0 break points
+Ali: 1 of 2 break points
+"""
+
+[[task.cases]]
+stdin = """
+Sara Ali
+AAAABBBBAAAABBBBAAAABBBBAAAABBBBAAAABBBBAAAABBBB
+A
+BB
+AABBA
+AAA
+"""
+stdout = """
+6-6 | 0-0 | Sara serves
+6-6 | 1-0 | Ali serves
+6-6 | 1-2 | Sara serves
+6-6 | 4-4 | Sara serves
+7-6(4) | 0-0 | 0-0 | Ali serves
+Sara: 0 of 0 break points
+Ali: 0 of 0 break points
+"""
+
+[[task.cases]]
+stdin = """
+Sara Ali
+AAAAAAAAAAAAAAAAAAAAAAAA
+BBBBBBBBBBBBBBBBBBBBBBBB
+AAAAAAAAA
+BBBBBBBBB
+A
+A
+BB
+"""
+stdout = """
+6-0 | 0-0 | 0-0 | Sara serves
+6-0 0-6 | 0-0 | Sara serves
+6-0 0-6 | 9-0 | Ali serves
+6-0 0-6 | 9-9 | Ali serves
+6-0 0-6 | 10-9 | Sara serves
+6-0 0-6 11-9 | Sara wins
+6-0 0-6 11-9 | Sara wins
+Sara: 3 of 3 break points
+Ali: 3 of 3 break points
+"""
+
+[[task.cases]]
+stdin = """
+Dua Eman
+AAAABBBBAAAABBBBAAAABBBBAAAABBBBAAAABBBB
+AABBBB
+AAABB
+BBB
+"""
+stdout = """
+5-5 | 0-0 | Dua serves
+5-6 | 0-0 | Eman serves
+5-6 | 40-30 | Eman serves
+5-7 | 0-0 | 0-0 | Dua serves
+Dua: 0 of 3 break points
+Eman: 1 of 1 break points
+"""
+
+[[task.cases]]
+stdin = """
+Ali Zed
+AAAABBBBAAAABBBBAAAABBBBAAAABBBBAAAABBBBAAAABBBB
+ABABABABABAB
+BB
+BBBB
+BBBBBBBBBBBBBBBBBBBB
+"""
+stdout = """
+6-6 | 0-0 | Ali serves
+6-6 | 6-6 | Ali serves
+6-7(6) | 0-0 | 0-0 | Zed serves
+6-7(6) | 0-1 | 0-0 | Ali serves
+6-7(6) 0-6 | Zed wins
+Ali: 0 of 0 break points
+Zed: 3 of 3 break points
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "family-tree"
+prompt = """
+Work out how people are related. Read these lines from standard input, which can be in any order:
+
+NAME m: PARENT PARENT or NAME f: PARENT PARENT: a man or a woman with up to two known parents, such as "Ali m: Bilal Dua", "Sara f: Dua" or
+"Dua f:". Names are single words, and everybody has such a line.
+who is X to Y: a question.
+
+Answer the questions in the order of the input with one line each: "X is the RELATION of Y", or "X and Y are the same person", or "X and Y
+are not related".
+
+Look for a common ancestor of X and Y, where everybody is also their own ancestor. A is the number of steps from X up to this person, where
+each step goes to a parent, and B is the number of steps from Y. If there are several possibilities, take the one with the smallest
+A + B, and of those the one with the smallest A. Without a common ancestor they are not related. RELATION depends on A, B and on
+whether X is a man or a woman:
+
+A is 0: father or mother if B is 1, and grandfather or grandmother if B is 2. Every further step puts one more great- in front, so if
+B is 4, it is great-great-grandfather or great-great-grandmother.
+B is 0: son or daughter if A is 1, grandson or granddaughter if A is 2, and then one more great- for every further step.
+A and B are 1: brother or sister. It is half-brother or half-sister if both X and Y have two known parents and only one of them is the same.
+A is 1 and B is more: uncle or aunt if B is 2, and then one more great- for every further step.
+B is 1 and A is more: nephew or niece if A is 2, and then one more great- for every further step.
+A and B are both at least 2: first cousin if the smaller one is 2, second cousin if it is 3, and third cousin if it is 4. If A and B are
+different, add how far they are apart: once removed, twice removed, 3 times removed, 4 times removed and so on, as in "second cousin
+once removed".
+"""
+
+[[task.cases]]
+stdin = """
+Omar m:
+Hina f:
+Bilal m: Omar Hina
+Dua f: Omar Hina
+Ali m: Bilal
+Sara f: Dua
+who is Omar to Bilal
+who is Hina to Ali
+who is Ali to Omar
+who is Dua to Bilal
+who is Dua to Ali
+who is Ali to Dua
+who is Ali to Sara
+who is Omar to Hina
+who is Ali to Ali
+"""
+stdout = """
+Omar is the father of Bilal
+Hina is the grandmother of Ali
+Ali is the grandson of Omar
+Dua is the sister of Bilal
+Dua is the aunt of Ali
+Ali is the nephew of Dua
+Ali is the first cousin of Sara
+Omar and Hina are not related
+Ali and Ali are the same person
+"""
+
+[[task.cases]]
+stdin = """
+who is Hina to Zara
+who is Omar to Musa
+who is Ali to Zara
+who is Ali to Musa
+who is Bilal to Musa
+who is Musa to Bilal
+who is Zara to Omar
+Musa m: Zara
+Zara f: Sara
+Sara f: Dua
+Dua f: Omar Hina
+Ali m: Bilal
+Bilal m: Omar Hina
+Hina f:
+Omar m:
+"""
+stdout = """
+Hina is the great-grandmother of Zara
+Omar is the great-great-grandfather of Musa
+Ali is the first cousin once removed of Zara
+Ali is the first cousin twice removed of Musa
+Bilal is the great-great-uncle of Musa
+Musa is the great-great-nephew of Bilal
+Zara is the great-granddaughter of Omar
+"""
+
+[[task.cases]]
+stdin = """
+P m:
+A f: P
+B m: P
+C f: A
+D m: B
+E f: C
+F m: D
+G f: E F
+H m: G
+who is E to F
+who is G to P
+who is G to B
+who is D to G
+who is E to D
+who is A to H
+who is H to E
+"""
+stdout = """
+E is the second cousin of F
+G is the great-great-granddaughter of P
+G is the great-granddaughter of B
+D is the grandfather of G
+E is the first cousin once removed of D
+A is the great-great-grandmother of H
+H is the grandson of E
+"""
+
+[[task.cases]]
+stdin = """
+M m:
+N f:
+O f:
+Q m: M N
+R f: M O
+S m: M
+T f: R
+V f: O M
+who is Q to R
+who is R to Q
+who is S to Q
+who is V to R
+who is Q to T
+who is T to S
+who is N to O
+"""
+stdout = """
+Q is the half-brother of R
+R is the half-sister of Q
+S is the brother of Q
+V is the sister of R
+Q is the uncle of T
+T is the niece of S
+N and O are not related
+"""
+
+[[task.cases]]
+stdin = """
+G m:
+H m:
+U m: G
+K f: H
+W f: K
+X m: U W
+Y3 f: G
+Y2 f: Y3
+Y1 f: Y2
+Z2 m: H
+Z1 m: Z2
+Y f: Y1 Z1
+who is X to Y
+who is Y to X
+who is Y to K
+who is U to Y
+who is Z1 to X
+"""
+stdout = """
+X is the first cousin twice removed of Y
+Y is the second cousin of X
+Y is the great-niece of K
+U is the great-great-uncle of Y
+Z1 is the first cousin once removed of X
+"""
+
+[[task.cases]]
+stdin = """
+r m:
+a1 m: r
+a2 m: a1
+a3 m: a2
+a4 m: a3
+b1 f: r
+b2 f: b1
+b3 f: b2
+b4 f: b3
+b5 f: b4
+b6 f: b5
+b7 f: b6
+who is a4 to b4
+who is b7 to a4
+who is a2 to b6
+who is b7 to r
+"""
+stdout = """
+a4 is the third cousin of b4
+b7 is the third cousin 3 times removed of a4
+a2 is the first cousin 4 times removed of b6
+b7 is the great-great-great-great-great-granddaughter of r
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "backup-rotate"
+prompt = """
+Usage: main.py FOLDER DAYS WEEKS MONTHS. Delete old backups from a folder. A backup is a file that is called NAME-YYYY-MM-DD.zip or
+NAME-YYYY-MM-DD-HHMM.zip, such as shop-2026-03-05.zip or my-shop-2026-03-05-1430.zip. Without HHMM it is from 00:00. NAME is any text with
+at least one character. Files with an impossible date or time, all other files and all folders are not backups. They stay as they are and
+are never mentioned.
+
+The rules apply to each NAME on its own. Two backups with the same NAME are never from the same minute. These backups are kept:
+newest: the newest backup of this NAME.
+daily: the newest backup of each of the last DAYS days. Only days with a backup of this NAME count, and days without one are skipped.
+weekly: the same with the last WEEKS weeks that have a backup. A week goes from Monday to Sunday, also if a new year starts in between.
+monthly: the same with the last MONTHS months that have a backup.
+DAYS, WEEKS and MONTHS can be 0, and then that rule keeps nothing. All other backups are deleted.
+
+Print one line for every backup, sorted by NAME, and for each NAME from the newest to the oldest. It is "FILE: delete", or "FILE: keep REASONS"
+with all rules that keep it, in the order of the list above, such as "shop-2026-03-05.zip: keep newest weekly". FILE is the name of the
+file without the folder. If there are no backups, print only "no backups". If the folder doesn't exist, print "error: no folder FOLDER" and
+stop with exit code 1.
+"""
+
+[[task.cases]]
+[[task.cases.steps]]
+args = ["backups", "2", "0", "0"]
+stdout = """
+shop-2026-03-04.zip: keep newest daily
+shop-2026-03-03.zip: keep daily
+shop-2026-03-02.zip: delete
+shop-2026-03-01.zip: delete
+"""
+files_after = { "backups/shop-2026-03-04.zip" = "4", "backups/shop-2026-03-03.zip" = "3", "backups/notes.txt" = "n" }
+missing_after = ["backups/shop-2026-03-02.zip", "backups/shop-2026-03-01.zip"]
+[task.cases.steps.files]
+"backups/shop-2026-03-01.zip" = "1"
+"backups/shop-2026-03-02.zip" = "2"
+"backups/shop-2026-03-03.zip" = "3"
+"backups/shop-2026-03-04.zip" = "4"
+"backups/notes.txt" = "n"
+
+[[task.cases]]
+[[task.cases.steps]]
+args = ["backups", "2", "3", "1"]
+stdout = """
+db-2026-03-10-1800.zip: keep newest daily weekly monthly
+db-2026-03-10-0900.zip: delete
+db-2026-03-09.zip: keep daily
+db-2026-03-08.zip: keep weekly
+db-2026-03-02.zip: delete
+db-2026-03-01.zip: keep weekly
+db-2026-02-10.zip: delete
+"""
+files_after = { "backups/db-2026-03-10-1800.zip" = "b", "backups/db-2026-03-09.zip" = "c", "backups/db-2026-03-08.zip" = "d", "backups/db-2026-03-01.zip" = "f" }
+missing_after = ["backups/db-2026-03-10-0900.zip", "backups/db-2026-03-02.zip", "backups/db-2026-02-10.zip"]
+[task.cases.steps.files]
+"backups/db-2026-03-10-0900.zip" = "a"
+"backups/db-2026-03-10-1800.zip" = "b"
+"backups/db-2026-03-09.zip" = "c"
+"backups/db-2026-03-08.zip" = "d"
+"backups/db-2026-03-02.zip" = "e"
+"backups/db-2026-03-01.zip" = "f"
+"backups/db-2026-02-10.zip" = "g"
+
+[[task.cases]]
+[[task.cases.steps]]
+args = ["backups", "0", "2", "0"]
+stdout = """
+a-2027-01-01.zip: keep newest weekly
+a-2026-12-31.zip: delete
+a-2026-12-27.zip: keep weekly
+a-b-2026-12-30.zip: keep newest weekly
+"""
+files_after = { "backups/a-2027-01-01.zip" = "2", "backups/a-2026-12-27.zip" = "3", "backups/a-b-2026-12-30.zip" = "4", "backups/a-2026-02-30.zip" = "5", "backups/a-2026-12-31.txt" = "6", "backups/2026-12-31.zip" = "7" }
+missing_after = ["backups/a-2026-12-31.zip"]
+[task.cases.steps.files]
+"backups/a-2026-12-31.zip" = "1"
+"backups/a-2027-01-01.zip" = "2"
+"backups/a-2026-12-27.zip" = "3"
+"backups/a-b-2026-12-30.zip" = "4"
+"backups/a-2026-02-30.zip" = "5"
+"backups/a-2026-12-31.txt" = "6"
+"backups/2026-12-31.zip" = "7"
+
+[[task.cases]]
+[[task.cases.steps]]
+args = ["backups", "0", "0", "3"]
+stdout = """
+m-2026-12-05.zip: keep newest monthly
+m-2026-01-10.zip: keep monthly
+m-2025-12-20.zip: keep monthly
+m-2025-12-01.zip: delete
+m-2024-12-31.zip: delete
+"""
+missing_after = ["backups/m-2025-12-01.zip", "backups/m-2024-12-31.zip"]
+[task.cases.steps.files]
+"backups/m-2026-12-05.zip" = "1"
+"backups/m-2026-01-10.zip" = "2"
+"backups/m-2025-12-20.zip" = "3"
+"backups/m-2025-12-01.zip" = "4"
+"backups/m-2024-12-31.zip" = "5"
+[[task.cases.steps]]
+args = ["backups", "0", "0", "0"]
+stdout = "m-2026-12-05.zip: keep newest\nm-2026-01-10.zip: delete\nm-2025-12-20.zip: delete"
+files_after = { "backups/m-2026-12-05.zip" = "1" }
+missing_after = ["backups/m-2026-01-10.zip", "backups/m-2025-12-20.zip"]
+
+[[task.cases]]
+[[task.cases.steps]]
+args = ["backups", "1", "1", "1"]
+stdout = "no backups"
+files_after = { "backups/x-2026-03-05.zip/inner.txt" = "i", "backups/x-2026-03-05-2460.zip" = "t", "backups/x-2026-03-5.zip" = "u" }
+[task.cases.steps.files]
+"backups/x-2026-03-05.zip/inner.txt" = "i"
+"backups/x-2026-03-05-2460.zip" = "t"
+"backups/x-2026-03-5.zip" = "u"
+[[task.cases.steps]]
+args = ["old", "1", "1", "1"]
+stdout = "error: no folder old"
+exit = 1
+
+[[task.cases]]
+[[task.cases.steps]]
+args = ["backups", "3", "0", "1"]
+stdout = """
+db-2-2026-05-20-0000.zip: keep newest daily monthly
+db-2-2026-05-02-2359.zip: keep daily
+db-2-2026-05-02.zip: delete
+db-2-2026-04-30-1200.zip: keep daily
+db-2-2026-04-29-1200.zip: delete
+"""
+missing_after = ["backups/db-2-2026-05-02.zip", "backups/db-2-2026-04-29-1200.zip"]
+[task.cases.steps.files]
+"backups/db-2-2026-04-29-1200.zip" = "1"
+"backups/db-2-2026-04-30-1200.zip" = "2"
+"backups/db-2-2026-05-02.zip" = "3"
+"backups/db-2-2026-05-02-2359.zip" = "4"
+"backups/db-2-2026-05-20-0000.zip" = "5"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "bus-route"
+prompt = """
+Find the best bus connections on one day. Read these lines from standard input, which can be in any order:
+
+bus NAME: STOP HH:MM, STOP HH:MM, ...: a bus that runs once, with its stops in order and the time at each of them. It arrives and
+leaves in the same minute, the times get later from stop to stop, and it can come to a stop more than once. NAME is one word. A STOP can
+have several words, but never the words to or after.
+change STOP MINUTES: the time that passengers need at this stop to change from one bus to another. It is 5 minutes at all other stops.
+from STOP to STOP after HH:MM: a question.
+
+A connection starts with a bus that leaves the first stop at HH:MM or later. If a passenger changes buses, the next bus must not leave
+before the time for changing is over. Passengers who stay on a bus don't need this time, and it isn't needed for the first bus
+either.
+
+For every question, in the order of the input, print the best connection: the one that arrives first. If there are several, take one with
+the fewest buses, of those one that leaves the first stop as late as possible, and of those the one with the names of its buses
+first in alphabetical order, compared from the first bus to the last. Print the time when it leaves, the time when it arrives and the names
+of its buses, such as "08:00-09:10 12, 7". If there is no connection, print "no connection".
+"""
+
+[[task.cases]]
+stdin = """
+bus 12: Topi 08:00, Swabi 08:20, Mardan 09:00
+bus 7: Swabi 08:24, Mardan 08:50
+bus 9: Swabi 08:25, Mardan 08:55
+from Topi to Mardan after 07:30
+from Swabi to Mardan after 08:24
+from Topi to Mardan after 08:01
+from Mardan to Topi after 06:00
+"""
+stdout = "08:00-08:55 12, 9\n08:24-08:50 7\nno connection\nno connection"
+
+[[task.cases]]
+stdin = """
+change Hub 0
+change Port 12
+bus A: Home 08:00, Hub 08:30, Port 09:00
+bus B: Hub 08:30, Work 09:20
+bus C: Home 08:10, Work 09:20
+bus D: Home 08:15, Work 09:20
+bus E: Port 09:10, Work 09:15
+from Home to Work after 08:00
+from Hub to Work after 08:30
+from Port to Work after 09:10
+"""
+stdout = "08:15-09:20 D\n08:30-09:20 B\n09:10-09:15 E"
+
+[[task.cases]]
+stdin = """
+from A to C after 09:00
+from A to D after 10:00
+bus 2: A 10:00, B 10:18
+bus 1: A 10:00, B 10:20, C 10:40
+bus 3: C 10:44, D 11:00
+bus 4: C 10:45, D 11:10
+"""
+stdout = "10:00-10:40 1\n10:00-11:10 1, 4"
+
+[[task.cases]]
+stdin = """
+bus R: X 12:00, Y 12:10, X 12:20, Z 12:30
+bus S: Y 12:15, Z 12:30
+bus Q: X 12:20, Z 12:30
+from X to Z after 11:00
+from Y to Z after 12:00
+from X to Y after 12:00
+from Z to X after 12:00
+"""
+stdout = "12:20-12:30 Q\n12:15-12:30 S\n12:00-12:10 R\nno connection"
+
+[[task.cases]]
+stdin = """
+change Mid 2
+bus K1: Start 06:00, Mid 06:30
+bus K2: Start 06:10, Mid 06:38
+bus K3: Mid 06:40, Far 07:00
+bus K4: Far 07:05, End 07:30
+bus K5: Far 07:06, End 07:29
+bus K6: Start 06:05, End 07:29
+bus K7: Start 06:20, Mid 06:39
+from Start to End after 06:00
+from Start to Far after 06:00
+from Start to End after 06:06
+"""
+stdout = "06:05-07:29 K6\n06:10-07:00 K2, K3\n06:10-07:29 K2, K3, K5"
+
+[[task.cases]]
+stdin = """
+change Old Town 20
+bus 5: Jinnah Park 09:00, Old Town 09:15, Lake 09:50
+bus 6: Old Town 09:30, Lake 09:40
+bus 8: Old Town 09:35, Lake 09:45
+bus 4: Jinnah Park 09:00, Old Town 09:15
+from Jinnah Park to Lake after 08:59
+from Jinnah Park to Old Town after 09:00
+from Lake to Nowhere after 09:00
+"""
+stdout = "09:00-09:45 4, 8\n09:00-09:15 4\nno connection"

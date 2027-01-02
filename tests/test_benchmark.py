@@ -149,3 +149,81 @@ def test_an_outage_stops_the_run_and_is_not_counted_as_a_failure():
     assert data["records"] == []
     assert len(data["meta"]["problems"]) == 20
     assert "no internet" in data["meta"]["problems"][0]
+
+
+def stages(task, strategy, run=1, solved=(True, True, True)):
+    """The three records of one program: as written, made to run, and tested."""
+    return [
+        record(task, strategy, fixer, good, run) | {"tests": tests}
+        for (fixer, tests), good in zip([(False, False), (True, False), (True, True)], solved)
+    ]
+
+
+def test_versions_are_compared_task_by_task():
+    records = [
+        *stages("a", "single", solved=(False, False, True)),  # the test step repairs it
+        *stages("b", "single", solved=(True, True, False)),  # the test step breaks it
+        *stages("c", "single", solved=(False, False, True)),
+        *stages("d", "single", solved=(False, False, False)),
+    ]
+    new, old = ("single", True, True), ("single", True, False)
+    assert bench.difference(records, new, old)[0] == 0.25
+    assert bench.effect_of_tests(records, "single") == (2, 3, 1, 1)
+    # Runs of one task belong together, so repeating everything doesn't make the interval smaller.
+    assert bench.difference(records * 3, new, old) == bench.difference(records, new, old)
+
+
+def test_the_interval_of_a_difference_is_close_to_the_textbook_formula():
+    records = []
+    for n in range(30):
+        records += stages(f"t{n:02}", "single", solved=(False, False, n < 10))
+    gap, low, high = bench.difference(records, ("single", True, True), ("single", True, False))
+    spread = 1.96 * (1 / 3 * 2 / 3 / 30) ** 0.5
+    assert gap == pytest.approx(1 / 3)
+    assert low == pytest.approx(gap - spread, abs=0.02)
+    assert high == pytest.approx(gap + spread, abs=0.02)
+
+
+def test_an_interrupted_run_is_finished_without_measuring_anything_twice(monkeypatch):
+    measured, saved, online = [], [], []
+
+    def measure(task, strategy, run, *_):
+        if len(measured) == 5 and not online:
+            raise ConnectionError("no internet")
+        measured.append((task["id"], strategy, run))
+        return stages(task["id"], strategy, run)
+
+    monkeypatch.setattr(bench, "measure", measure)
+    tasks = bench.load_tasks("dev")
+    first = bench.benchmark(tasks, OPTIONS, None, PricedLLM, save=lambda d: saved.append(json.dumps(d)))
+    assert len(first["records"]) == 15
+    assert "Incomplete" in bench.report(first)
+    # Every finished program was saved at once, in case the computer is switched off.
+    assert [len(json.loads(text)["records"]) for text in saved] == [3, 6, 9, 12, 15]
+    assert "Incomplete" in bench.report(json.loads(saved[-1]))
+
+    online.append(True)
+    earlier = json.loads(json.dumps(first))
+    whole = bench.benchmark(tasks, OPTIONS, None, PricedLLM, earlier=earlier)
+    assert len(measured) == len(set(measured)) == 20
+    assert len(whole["records"]) == 60
+    text = bench.report(whole)
+    assert "Incomplete" not in text
+    assert "interrupted 1 time(s)" in text
+
+    for key, value in {"tasks_sha256": "other tasks", "commit": "other code", "runs": 9}.items():
+        changed = {"meta": first["meta"] | {key: value}, "records": []}
+        with pytest.raises(SystemExit, match=key):
+            bench.benchmark(tasks, OPTIONS, None, PricedLLM, earlier=changed)
+
+
+def test_money_that_an_interrupted_run_spent_counts_for_the_limit(monkeypatch):
+    def measure(task, strategy, run, *_):
+        return stages(task["id"], strategy, run)  # every program costs $0.001
+
+    monkeypatch.setattr(bench, "measure", measure)
+    tasks, options = bench.load_tasks("dev"), Namespace(**{**vars(OPTIONS), "max_cost": 0.0055})
+    first = bench.benchmark(tasks, options, None, PricedLLM)
+    assert len(first["records"]) == 6 * 3
+    second = bench.benchmark(tasks, options, None, PricedLLM, earlier=first)
+    assert len(second["records"]) == 7 * 3

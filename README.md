@@ -79,13 +79,27 @@ name that the model made up can't bring in someone else's code.
 ## Benchmark
 
 There are 50 command-line tasks: 20 for tuning, [10 easy](benchmark/dev.toml) and
-[10 hard](benchmark/dev-hard.toml), and [30 held out](benchmark/test.toml) for the final measurement.
+[10 hard](benchmark/dev-hard.toml), and [30 hard ones held out](benchmark/test.toml) for the final
+measurement. Typical ones are a small SQL engine, a seat booking system and a line editor with undo.
 Hidden tests run each program and compare its output, exit code and, where it matters, the files it
 leaves behind with fixed answers, so no model judges another model's work. A task only counts as
 solved when all its hidden tests pass, and no agent ever sees them.
 
 Each program is graded three times: as first written, after the fixer made it run, and after the
 tester and the fixer checked its answers. That shows what each step adds.
+
+### Rules for the final measurement
+
+These rules were committed before the run:
+
+1. The agents and the pipeline were finished before the 30 tasks were written, and no model saw the
+   tasks before the run.
+2. Every version gets every task three times, and the measurement happens once. If something
+   interrupts it, only the missing part runs afterwards.
+3. All 30 tasks count. If one of them turns out to be faulty, it stays in the table, gets named here,
+   and the result without it is added.
+4. One prompt with fixer and tests becomes CodeHive's default, unless five agents are clearly better.
+   That means the 95% interval of the difference is completely above zero.
 
 ### Results
 
@@ -114,8 +128,8 @@ python -m benchmark.run --split test --runs 3   # the final measurement
 
 Everything except `--verify` uses your OpenAI credit and stops at about $1 unless you change
 `--max-cost`. Each run saves its table, every generated program and every fix attempt in
-`benchmark/results/`. With `--reuse FILE`, only the test step runs again, on the programs of a saved
-run. Runs with `--limit` or `--tasks` are marked as trials, and Git ignores them.
+`benchmark/results/`. If a run is interrupted, `--resume FILE` measures only what is missing. With
+`--reuse FILE`, only the test step runs again, on the programs of a saved run. Runs with `--limit` or `--tasks` are marked as trials, and Git ignores them.
 
 ## Where it falls short
 
@@ -125,8 +139,9 @@ run. Runs with `--limit` or `--tasks` are marked as trials, and Git ignores them
   that a program writes, and it skips web apps and machine learning scripts.
 - **The benchmark covers small command-line programs only.** It says nothing about Flask, Streamlit or
   machine learning projects, or about anything bigger.
-- **The tasks were drafted with AI help**, together with their expected answers and reference
-  solutions. Agreement between the two catches slips, but not a shared misreading of a task.
+- **An AI assistant wrote the tasks**, their expected answers and the reference solutions. The answers
+  were worked out before the solutions ran, and both agree. That catches slips, but not a shared
+  misreading, and no person has checked the tasks yet.
 - **30 tasks is a small test.** Differences of a few tasks can be luck, which is why the table has
   intervals.
 - **A container is not a perfect wall.** It is enough for mistakes in generated code, not for running
