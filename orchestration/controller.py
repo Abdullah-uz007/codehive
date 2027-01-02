@@ -1,6 +1,8 @@
 """Plans, writes, checks and repairs a generated project."""
+import json
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
@@ -10,6 +12,7 @@ from agents.fix_agent import run_fix_agent
 from agents.llm import LLM, AgentError
 from agents.planner_agent import run_planner
 from agents.research_agent import run_research
+from agents.tester_agent import run_tester
 from orchestration.sandbox import DockerSandbox, SandboxUnavailable, allowed_packages
 
 DEFAULT_TYPE = "General Python Project"
@@ -23,8 +26,11 @@ PROJECTS = {
     DEFAULT_TYPE: ("main.py", "script"),
 }
 PROJECT_TYPES = list(PROJECTS)
+# Only these print answers that can be known before the program exists.
+TESTED_TYPES = ("CLI Tool", DEFAULT_TYPE)
 STRATEGIES = ("agents", "single")
 MAX_FIXES = 3
+MAX_TESTS = 8
 
 
 class CodeHiveController:
@@ -44,9 +50,10 @@ class CodeHiveController:
     # ---------------- MAIN RUN ----------------
 
     def run(self, request, project_type=DEFAULT_TYPE, strategy="agents"):
-        """Generate, check and repair a project, then copy it to generated_code/."""
+        """Generate, check, test and repair a project, then copy it to generated_code/."""
         result = self.generate(request, project_type, strategy)
         self.check_and_fix(result)
+        self.test_and_fix(result)
         self._sync_latest_project(result["project_dir"])
         result["usage"] = self.llm.usage()
         return result
@@ -88,6 +95,7 @@ class CodeHiveController:
             "code": code,
             "execution": None,
             "fix_attempts": [],
+            "tests": [],
         }
 
     # ---------------- CHECK AND FIX ----------------
@@ -141,6 +149,101 @@ class CodeHiveController:
             attempt["status"] = result["execution"]["status"]
         return result
 
+    # ---------------- TEST AND FIX ----------------
+
+    def test_and_fix(self, result):
+        """Test a program that runs, and let the fixer correct wrong answers.
+
+        The tests come from the request alone: the tester never sees the program. They can be
+        wrong, so the fixer may reject a test, and a change only stays when it makes more of the
+        other tests pass.
+        """
+        if result["project_type"] not in TESTED_TYPES or result["execution"]["status"] != "passed":
+            return result
+        entry, _ = PROJECTS[result["project_type"]]
+        self.log("Tester agent running")
+        try:
+            answer = run_tester(self.llm, result["request"], MAX_TESTS)
+            result["tests"] = clean_tests(answer, entry)
+        except AgentError as exc:
+            self.log(f"Continuing without tests: {exc}")
+        if result["tests"]:
+            try:
+                self._fix_wrong_answers(result, entry)
+            except SandboxUnavailable as exc:
+                error = f"The tests were not run. {exc}"
+                result["execution"] = {"status": "unchecked", "error": error}
+        return result
+
+    def _fix_wrong_answers(self, result, entry):
+        tests = result["tests"]
+        example, outputs = self._run_tests(result["code"], tests, entry)
+        while True:
+            for test, steps in zip(tests, outputs, strict=True):
+                test["passed"] = passes(test, steps)
+            failing = still_failing(tests)
+            if not failing or len(result["fix_attempts"]) >= MAX_FIXES:
+                break
+
+            error = "\n\n".join(explain_wrong_answer(n + 1, tests[n], outputs[n]) for n in failing)
+            attempt = {"number": len(result["fix_attempts"]) + 1, "input_error": error}
+            result["fix_attempts"].append(attempt)
+            self.log(f"{len(failing)} of {len(tests)} tests fail, fix {attempt['number']}/{MAX_FIXES}")
+            try:
+                changes = run_fix_agent(
+                    self.llm, result["request"], result["code"], error,
+                    result["project_type"], entry, self.packages, wrong_answers=True,
+                )
+                fixed = merge_code(result["code"], changes)
+            except (AgentError, ValueError) as exc:
+                attempt.update(status="fixer error", error=str(exc))
+                continue
+
+            rejected = rejected_tests(changes, failing)
+            for n, reason in rejected.items():
+                tests[n]["rejected"] = reason
+            attempt["rejected_tests"] = [n + 1 for n in rejected]
+            if fixed == result["code"]:
+                attempt["status"] = "tests rejected" if rejected else "no change"
+                if rejected:
+                    continue
+                break
+
+            new_example, new_outputs = self._run_tests(fixed, tests, entry)
+            open_tests = [n for n, t in enumerate(tests) if not t["rejected"]]
+            before = sum(tests[n]["passed"] for n in open_tests)
+            after = sum(passes(tests[n], new_outputs[n]) for n in open_tests)
+            attempt["tests_passed"] = {"before": before, "after": after, "of": len(open_tests)}
+            if new_example["exit_code"] != 0 or after <= before:
+                attempt.update(status="undone", error="The change didn't make more tests pass.")
+                break
+            result["code"], example, outputs = fixed, new_example, new_outputs
+            write_files(result["project_dir"], fixed)
+            attempt["status"] = "passed" if after == len(open_tests) else "failed"
+
+        result["execution"] = {"status": "passed", "stdout": example["stdout"]}
+        failing = still_failing(tests)
+        if failing:
+            details = "\n\n".join(
+                explain_wrong_answer(n + 1, tests[n], outputs[n]) for n in failing
+            )
+            result["execution"].update(
+                status="failed", error=f"{len(failing)} of {len(tests)} tests fail.\n\n{details}"
+            )
+
+    def _run_tests(self, code, tests, entry):
+        """Run the example and every test. Returns the example's result and each test's steps."""
+        cases = [[code["example_run"]], *(test["steps"] for test in tests)]
+        # The container doesn't get to see the expected answers.
+        cases = [
+            {"steps": [{k: s[k] for k in ("files", "args", "stdin") if k in s} for s in steps]}
+            for steps in cases
+        ]
+        with tempfile.TemporaryDirectory() as folder:  # the project only changes if a fix is kept
+            write_files(folder, code)
+            (example,), *outputs = self.sandbox.run(folder, entry, cases)
+        return example, outputs
+
     # ---------------- PROJECT FOLDERS ----------------
 
     def _create_project_dir(self, project_type):
@@ -183,6 +286,86 @@ def explain_failure(step, mode, timeout, packages):
     if step["exit_code"] in (-9, 137):
         output += "\nThe program was killed, probably for using more than 512 MB of memory."
     return f"The program ended with exit code {step['exit_code']}.{output}"
+
+
+def same_text(a, b):
+    """Compare two outputs, ignoring spaces at line ends and blank lines at the end."""
+
+    def clean(text):
+        return "\n".join(line.rstrip() for line in text.splitlines()).rstrip("\n")
+
+    return clean(a) == clean(b)
+
+
+def passes(test, outputs):
+    return all(
+        got["exit_code"] == step["exit_code"] and same_text(step["stdout"], got["stdout"])
+        for step, got in zip(test["steps"], outputs, strict=True)
+    )
+
+
+def still_failing(tests):
+    return [n for n, test in enumerate(tests) if not test["passed"] and not test["rejected"]]
+
+
+def explain_wrong_answer(number, test, outputs):
+    """Show a failed test up to its first wrong step, with the expected and the real output."""
+    lines = [f"Test {number}: {test['name']}"]
+    for n, (step, got) in enumerate(zip(test["steps"], outputs, strict=True), 1):
+        wrong = not passes({"steps": [step]}, [got])
+        lines.append(f"Step {n}: arguments {json.dumps(step['args'])}")
+        lines += [f"File {name}:\n{text}" for name, text in step["files"].items()]
+        if step["stdin"]:
+            lines.append(f"Standard input:\n{step['stdin']}")
+        lines.append(f"The test expects exit code {step['exit_code']} and this output:\n{step['stdout']}")
+        if wrong:
+            code = "no exit code, it was stopped" if got["timed_out"] else f"exit code {got['exit_code']}"
+            lines.append(f"The program gave {code} and this output:\n{got['stdout'][-3000:]}")
+            if got["stderr"]:
+                lines.append(f"Standard error:\n{got['stderr'][-2000:]}")
+            break
+        lines.append("The program gave the same.")
+    return "\n".join(lines)
+
+
+def clean_tests(answer, entry):
+    """Keep the usable tests of the tester's answer, in the format the sandbox needs."""
+    tests = answer.get("tests")
+    if not isinstance(tests, list):
+        raise AgentError("The tester's answer has no list of tests.")
+    good = []
+    for test in tests:
+        try:
+            steps = [
+                {
+                    "files": {clean_name(k): v for k, v in (step.get("files") or {}).items()},
+                    "args": [str(a) for a in step.get("args") or []],
+                    "stdin": str(step.get("stdin") or ""),
+                    "stdout": str(step["stdout"]),
+                    "exit_code": int(step.get("exit_code", 0)),
+                }
+                for step in test["steps"]
+            ]
+            if not all(isinstance(v, str) for s in test["steps"] for v in (s.get("files") or {}).values()):
+                continue
+            name = str(test.get("name") or "unnamed")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        if steps and not any(entry in step["files"] for step in steps):
+            good.append({"name": name, "steps": steps, "passed": None, "rejected": None})
+    return good[:MAX_TESTS]
+
+
+def rejected_tests(changes, failing):
+    """Return {test index: reason} for the failed tests that the fixer calls wrong."""
+    rejected = {}
+    verdicts = changes.get("verdicts")
+    for verdict in verdicts if isinstance(verdicts, list) else []:
+        if isinstance(verdict, dict) and verdict.get("wrong") == "test":
+            number = verdict.get("test")
+            if isinstance(number, int) and number - 1 in failing:
+                rejected[number - 1] = str(verdict.get("working") or "no reason given")
+    return rejected
 
 
 def clean_name(name):

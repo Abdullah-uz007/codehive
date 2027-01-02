@@ -57,15 +57,22 @@ def test_every_prompt_can_be_filled_in(tmp_path):
     request = 'Replace {{name}} and print {"a": 1}'
     code = json.dumps({"files": [{"name": "main.py", "code": "print({1: 2})"}]})
     fixed = json.dumps({"files": [{"name": "main.py", "code": "print({3: 4})"}]})
-    llm = llm_with('{"steps": ["x"]}', "{}", '{"files": []}', code, fixed)
+    tests = json.dumps({"tests": [{"name": "t", "steps": [{"stdout": "{right}"}]}]})
+    better = json.dumps({"files": [{"name": "main.py", "code": "print({5: 6})"}]})
+    llm = llm_with('{"steps": ["x"]}', "{}", '{"files": []}', code, fixed, tests, better)
     step = {"exit_code": 1, "timed_out": False, "stdout": "", "stderr": "KeyError: '{x}'"}
-    steps = iter([step, step | {"exit_code": 0}])
-    sandbox = SimpleNamespace(timeout=5, check=lambda: None, run=lambda *a: [[next(steps)]])
+    good = step | {"exit_code": 0}
+    runs = iter([
+        [[step]], [[good]], [[good], [good | {"stdout": "{wrong}"}]], [[good], [good | {"stdout": "{right}"}]],
+    ])
+    sandbox = SimpleNamespace(timeout=5, check=lambda: None, run=lambda *a: next(runs))
     result = CodeHiveController(tmp_path, llm=llm, sandbox=sandbox, verbose=False).run(request)
     assert result["execution"]["status"] == "passed"
-    assert len(llm.prompts) == 5
+    assert len(llm.prompts) == 7
     assert all(request in prompt and "JSON" in prompt for prompt in llm.prompts)
     assert "KeyError: '{x}'" in llm.prompts[4] and "print({1: 2})" in llm.prompts[4]
+    assert "print(" not in llm.prompts[5]  # the tester doesn't see the program
+    assert "{right}" in llm.prompts[6] and "{wrong}" in llm.prompts[6]
 
 
 @pytest.mark.parametrize("reasoning, sent", [("low", {"reasoning_effort": "low"}), ("", {})])

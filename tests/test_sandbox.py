@@ -130,6 +130,17 @@ def test_steps_share_files_but_cases_do_not(docker_sandbox, tmp_path):
     assert [[s["stdout"].strip() for s in case] for case in results] == [["1", "2"], ["1"], ["10"]]
 
 
+def test_steps_can_change_and_read_files(docker_sandbox, tmp_path):
+    code = "import os\nprint(sorted(f for f in os.listdir() if f.endswith('.txt')))"
+    steps = [
+        {"files": {"a.txt": "1", "b.txt": "2"}, "read": ["a.txt"]},
+        {"remove": ["a.*", "nothing"], "read": ["a.txt", "b.txt"]},
+    ]
+    first, second = run(docker_sandbox, tmp_path, code, steps)
+    assert (first["stdout"], first["files"]) == ("['a.txt', 'b.txt']\n", {"a.txt": "1"})
+    assert (second["stdout"], second["files"]) == ("['b.txt']\n", {"a.txt": None, "b.txt": "2"})
+
+
 # ---------------- web apps ----------------
 
 FLASK = """

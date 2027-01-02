@@ -1,0 +1,928 @@
+# 10 hard tuning tasks: longer programs with rules that affect each other.
+# Look at these results as often as you like while changing prompts.
+# The format is explained in dev.toml. Steps here can also delete files ("remove", with patterns)
+# and write files ("files") before they run, and check files afterwards ("files_after",
+# "missing_after"). A generated project contains files of its own, such as requirements.txt.
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "shop-orders"
+prompt = """
+Read commands for a small shop from standard input, one per line, and carry them out in order. Names, IDs
+and codes are single words. Prices and amounts are whole rupees.
+
+stock ITEM QTY PRICE: add QTY units of ITEM and set its price for later orders. Prints nothing.
+coupon CODE PERCENT MIN: create a coupon for PERCENT off. Prints nothing.
+order ID CUSTOMER ITEM:QTY,ITEM:QTY,... [CODE]: place an order, with an optional coupon.
+refund ID ITEM QTY: take back QTY units of ITEM from order ID.
+report: print "revenue: N", which is all order totals minus all refunds, and then "ITEM: QTY" with the units in
+stock for every item ever stocked, sorted by name.
+
+An order is checked in this sequence. The first problem rejects it, and a rejected order changes nothing:
+1. An accepted order already has this ID: print "ID rejected: duplicate".
+2. An item was never stocked: print "ID rejected: unknown item ITEM", for the first such item in the order.
+3. There isn't enough stock: print "ID rejected: not enough ITEM", for the first such item. An item can be listed
+   more than once in an order, and then its quantities are added up.
+4. The coupon doesn't exist, this customer already used it in an accepted order, or the item total before any discount
+   is below MIN: print "ID rejected: bad coupon".
+
+The price of an accepted order: an item with 10 or more units in the order gets 5% off. The coupon's percentage is
+then taken off what is left. The sum for all items is rounded to whole rupees, with halves rounded up. Delivery
+costs 200, or nothing if the rounded sum is 5000 or more. Print "ID accepted: TOTAL" including delivery.
+
+A refund pays back what the customer paid for those units after both discounts, without delivery, rounded to whole rupees
+with halves rounded up. The units go back into stock. The discounts of the order don't change. Print
+"ID refunded: AMOUNT". If there is no accepted order with this ID, or the customer would return more units of the
+item than the order contained, counting earlier refunds, print "ID refund rejected" and change nothing.
+"""
+
+[[task.cases]]
+stdin = """
+stock pen 100 20
+order A1 sara pen:10
+report
+"""
+stdout = """
+A1 accepted: 390
+revenue: 390
+pen: 90
+"""
+
+[[task.cases]]
+stdin = """
+stock bag 5 3000
+coupon EID 10 3000
+order o1 ali bag:1 EID
+order o2 ali bag:1 EID
+order o3 sara bag:2 EID
+report
+"""
+stdout = """
+o1 accepted: 2900
+o2 rejected: bad coupon
+o3 accepted: 5400
+revenue: 8300
+bag: 2
+"""
+
+[[task.cases]]
+stdin = """
+stock cup 3 100
+coupon X 50 200
+order a ali cup:1 X
+order a ali cup:4 X
+order a ali cup:2 X
+order a ali cup:1
+report
+"""
+stdout = """
+a rejected: bad coupon
+a rejected: not enough cup
+a accepted: 300
+a rejected: duplicate
+revenue: 300
+cup: 1
+"""
+
+[[task.cases]]
+stdin = """
+stock nut 50 7
+coupon C 15 0
+order r z nut:10 C
+stock bolt 10 5
+coupon H 50 0
+order s z bolt:1 H
+order t z bolt:9
+"""
+stdout = """
+r accepted: 257
+s accepted: 203
+t accepted: 245
+"""
+
+[[task.cases]]
+stdin = """
+stock mug 20 333
+order m1 k mug:10
+refund m1 mug 3
+refund m1 mug 8
+refund m1 mug 7
+report
+"""
+stdout = """
+m1 accepted: 3364
+m1 refunded: 949
+m1 refund rejected
+m1 refunded: 2214
+revenue: 201
+mug: 20
+"""
+
+[[task.cases]]
+stdin = """
+stock pen 5 10
+order x a pen:3,pen:3
+stock pen 10 12
+order x a pen:6,pen:5
+refund x pen 1
+report
+"""
+stdout = """
+x rejected: not enough pen
+x accepted: 325
+x refunded: 11
+revenue: 314
+pen: 5
+"""
+
+[[task.cases]]
+stdin = """
+stock a 1 100
+order q w b:1,a:5
+order q w a:5,c:1
+order q w a:2 NOPE
+order q w a:1 NOPE
+refund q a 1
+report
+"""
+stdout = """
+q rejected: unknown item b
+q rejected: unknown item c
+q rejected: not enough a
+q rejected: bad coupon
+q refund rejected
+revenue: 0
+a: 1
+"""
+
+[[task.cases]]
+stdin = """
+stock tv 10 4999
+order d1 u tv:1
+stock tv 1 5000
+order d2 u tv:1
+coupon P 1 5000
+order d3 u tv:1 P
+refund d3 tv 1
+report
+"""
+stdout = """
+d1 accepted: 5199
+d2 accepted: 5000
+d3 accepted: 5150
+d3 refunded: 4950
+revenue: 10399
+tv: 9
+"""
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "spreadsheet"
+prompt = """
+Calculate a small spreadsheet from standard input. Every line is a row, with cells separated by "|". Spaces around a cell
+don't count. Columns are A, B, C and so on (at most 26) and rows are numbered from 1. A cell is empty, a number, a
+formula that starts with "=", or otherwise text.
+
+Formulas contain numbers, cells such as B2, + - * /, unary minus, parentheses and functions. Cell and function names
+ignore upper and lower case. SUM, MIN, MAX, COUNT and AVG take one or more arguments separated by commas, and each is an
+expression or a range such as A1:B3. IF(X op Y, P, Q) compares two expressions with = <> < <= > or >= and gives P or Q.
+Only the chosen one of P and Q is calculated, so an error in the other one doesn't matter.
+
+Inside a range, empty cells and text cells are skipped. When a formula uses a single cell outside a range, an empty cell, or
+one outside the sheet, counts as 0, and a text cell makes the result of the formula #VALUE!. SUM, MIN, MAX and COUNT of
+nothing are 0.
+Errors: #DIV/0! for a division by zero or the AVG of nothing, #CYCLE! for a formula that needs its own result, and #ERROR!
+for a formula that isn't written correctly or uses an unknown function. A formula that uses a cell with an error, also
+inside a range, shows that same error.
+
+Print the sheet in the same layout, with cells joined by "|" and no extra spaces. Text and empty cells stay as they are. Show every number, typed or calculated,
+rounded to 4 decimals without trailing zeros or a trailing point, and never as -0.
+"""
+
+[[task.cases]]
+stdin = "1|2|=A1+B1*3\n"
+stdout = "1|2|7"
+
+[[task.cases]]
+stdin = "a | 3 |=sum(A1:B2)\n4||=AVG(a1:b2)\n"
+stdout = "a|3|7\n4||3.5"
+
+[[task.cases]]
+stdin = "=1/0|=A1+1|=SUM(A1:B1)|=AVG(F1:G9)\n"
+stdout = "#DIV/0!|#DIV/0!|#DIV/0!|#DIV/0!"
+
+[[task.cases]]
+stdin = "=B1|=A1+1|=B1*2|5|=E1\n"
+stdout = "#CYCLE!|#CYCLE!|#CYCLE!|5|#CYCLE!"
+
+[[task.cases]]
+stdin = "0|=IF(A1=0,10,5/A1)|=if(A1<>0, 1/A1, -(2+3))\n"
+stdout = "0|10|-5"
+
+[[task.cases]]
+stdin = "pear|=A1+1|=COUNT(A1:A1)|=A1\n"
+stdout = "pear|#VALUE!|0|#VALUE!"
+
+[[task.cases]]
+stdin = "=1+|=FOO(1)|=(2|=2 3|=SUM(1,2,B9)|=1/0+\n"
+stdout = "#ERROR!|#ERROR!|#ERROR!|#ERROR!|3|#ERROR!"
+
+[[task.cases]]
+stdin = "=B2/3|2.50\n|=C2*2|5\n"
+stdout = "3.3333|2.5\n|10|5"
+
+[[task.cases]]
+stdin = "3|-7|=MAX(MIN(A1:B1),-9,A1-5)|=--A1|=2*-3+10/4-1\n"
+stdout = "3|-7|-2|3|-4.5"
+
+[[task.cases]]
+stdin = "=-1/100000|=0*-5|=10-4-3|=24/4/2\n"
+stdout = "0|0|3|3"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "mini-language"
+prompt = """
+Usage: main.py FILE. Run a program written in a tiny language. There is one statement per line. Indentation and blank
+lines don't matter, and # starts a comment, except inside a string. Programs are always well formed.
+
+let NAME = EXPR makes a variable in the current scope, or replaces it if it is already there.
+set NAME = EXPR changes an existing variable: the one in the current scope or otherwise the global one.
+print EXPR prints a value on its own line.
+if EXPR ... else ... end, where the else part is optional.
+while EXPR ... end
+func NAME(A, B) ... end defines a function at the top level. It can be used anywhere, also above its definition.
+return EXPR leaves the function with a value. A function that ends without return gives 0.
+A function call can also be a statement on its own.
+
+Values are whole numbers, strings in double quotes (without escapes), true and false. Operators from weakest to strongest:
+or; and; == != < <= > >=; + -; * / %; and the unary - and not, which are the strongest. Parentheses work as usual.
+The result of / is cut off towards zero, and a % b has the sign of a, so 7 / -2 is -3 and -7 % 3 is -1.
++ also joins two strings. == and != compare any two values, and values of different types are never equal. and, or and not
+need true or false, and and and or only look at the right side when it is needed. All other operators need two numbers. The
+condition of if and while must be true or false. print shows true and false in lower case and strings without quotes.
+
+Every function call has its own scope, which sees its own variables and the global ones, but not those of its caller. if and
+while don't make a scope.
+
+When something goes wrong, print "error on line N: MESSAGE" to standard output and stop with exit code 1. N is the line of
+the statement that was running, which can be inside a function. The messages are "unknown name NAME" for a variable or
+function that doesn't exist, "division by zero" (also for %), "wrong number of arguments" and "type mismatch".
+"""
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "print 2 + 3 * 4 - 1\nprint (2 + 3) * -2\nprint 7 / -2\nprint -7 % 3\nprint 10 - 4 - 3\n" }
+stdout = "13\n-10\n-3\n-1\n3"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "print \"a\" + \"b\"\nprint 1 == true\nprint \"1\" != 1\nprint not false and 2 < 3\nprint true\nprint 0 == false\n" }
+stdout = "ab\nfalse\ntrue\ntrue\ntrue\nfalse"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = """
+let t = 0
+let i = 1
+while i <= 5 # loop
+  if i % 2 == 0
+    set t = t + i
+  else
+    set t = t - 1
+  end
+  set i = i + 1
+end
+print t
+""" }
+stdout = "3"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = """
+print fact(10)
+func fact(n)
+  if n <= 1
+    return 1
+  end
+  return n * fact(n - 1)
+end
+func fib(n)
+  if n < 2
+    return n
+  end
+  return fib(n - 1) + fib(n - 2)
+end
+print fib(15)
+""" }
+stdout = "3628800\n610"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = """
+let x = 1
+func show()
+  return x
+end
+func f()
+  let x = 5
+  set x = x + 1
+  return show() * 10 + x
+end
+print f()
+print x
+func g()
+  set x = 9
+end
+print g()
+print x
+""" }
+stdout = "16\n1\n0\n9"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "print \"start\"\nlet a = 5\nprint a / (a - 5)\nprint \"never\"\n" }
+stdout = "start\nerror on line 3: division by zero"
+exit = 1
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "let s = \"x\"\n\nprint s + 1\n" }
+stdout = "error on line 3: type mismatch"
+exit = 1
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "func f(a)\n  # note\n  return a + missing\nend\nprint 1\nprint f(2)\n" }
+stdout = "1\nerror on line 3: unknown name missing"
+exit = 1
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "func boom()\n  print \"boom\"\n  return true\nend\nprint false and boom()\nprint true or boom()\nprint true and boom()\nboom()\n" }
+stdout = "false\ntrue\nboom\ntrue\nboom"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "func f(a)\n  return a\nend\nprint f(7)\nprint f(1, 2)\n" }
+stdout = "7\nerror on line 5: wrong number of arguments"
+exit = 1
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "print \"a # b\"\nlet text = \"if (x) end\" # real comment\nprint text\nif 1\n  print 1\nend\n" }
+stdout = "a # b\nif (x) end\nerror on line 4: type mismatch"
+exit = 1
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = """
+func first(n)
+  let i = 2
+  while true
+    if n % i == 0
+      return i
+    end
+    set i = i + 1
+  end
+end
+print first(91)
+print first(97)
+print i
+""" }
+stdout = "7\n97\nerror on line 12: unknown name i"
+exit = 1
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "league-table"
+prompt = """
+Read football results from standard input, one per line, like "red 2-1 blue". Team names are single words. A win gives 3
+points and a draw 1. Print one line per team, best first: "POSITION TEAM PLAYED POINTS FOR-AGAINST", where FOR and
+AGAINST are the goals scored and conceded in all matches, like "1 red 2 6 4-0".
+
+Teams are ordered by points. Teams with equal points are ordered like this: look only at the matches between these teams, and
+compare the points from those matches, then the goal difference from those matches. If this separates some of them but
+leaves a smaller group of teams equal, start again for that smaller group, looking only at the matches between its
+teams. If it separates none of them, order the group by goal difference in all matches, then by goals scored in all matches.
+Teams that are still equal share the same position and are listed alphabetically, and the position after them skips
+ahead, as in 1, 2, 2, 4.
+
+If a line isn't a valid result, print "Bad line N" to standard error and exit with code 1 without other output. Skip blank
+lines, but count them.
+"""
+
+[[task.cases]]
+stdin = "A 1-0 B\nB 2-2 C\nC 0-3 A\n"
+stdout = "1 A 2 6 4-0\n2 B 2 1 2-3\n3 C 2 1 2-5"
+
+[[task.cases]]
+stdin = "P 1-0 Q\nQ 5-0 R\nP 0-1 S\nR 0-0 S\n"
+stdout = "1 S 2 4 1-0\n2 P 2 3 1-1\n3 Q 2 3 5-1\n4 R 2 1 0-5"
+
+[[task.cases]]
+stdin = "B 1-1 A\nC 0-3 D\n"
+stdout = "1 D 1 3 3-0\n2 A 1 1 1-1\n2 B 1 1 1-1\n4 C 1 0 0-3"
+
+[[task.cases]]
+stdin = "A 3-0 B\nB 2-0 C\nC 1-0 A\nA 1-0 D\nB 1-0 D\nC 5-0 D\n"
+stdout = "1 A 3 6 4-1\n2 B 3 6 3-3\n3 C 3 6 6-2\n4 D 3 0 0-7"
+
+[[task.cases]]
+stdin = "red 2-0 blue\nblue 3-0 red\n"
+stdout = "1 blue 2 3 3-2\n2 red 2 3 2-3"
+
+[[task.cases]]
+stdin = "a 1-0 x\nb 3-1 y\n"
+stdout = "1 b 1 3 3-1\n2 a 1 3 1-0\n3 x 1 0 0-1\n4 y 1 0 1-3"
+
+[[task.cases]]
+stdin = "a 1-0 b\n\na 1:0 b\n"
+exit = 1
+
+[[task.cases]]
+stdin = "a 10-2 b\nb 10-2 a\nc 1-0 a\n"
+stdout = "1 c 1 3 1-0\n2 b 2 3 12-12\n3 a 3 3 12-13"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "package-resolver"
+prompt = """
+Usage: main.py REGISTRY.json REQUIREMENT [REQUIREMENT ...]. Choose versions of packages that work together.
+
+The registry looks like {"app": {"1.0.0": {"lib": "^1.2.0"}, "2.0.0": {}}, "lib": {...}}: for every package, its versions,
+and for every version, the packages it needs with their constraints. Versions are three numbers and are compared as
+numbers. A constraint is a list of conditions separated by commas, which must all hold, such as ">=1.0.0,<2.0.0". The
+conditions are ==, !=, <, <=, > and >= with a version, and ^, which means at least this version and the same first
+number, or, if the first number is 0, the same first two numbers. An empty constraint allows every version.
+
+A requirement on the command line is a package name, or a name, a space and a constraint, like "lib >=1.0.0". The same
+package can be required more than once.
+
+Choose one version for each required package and for everything the chosen versions need, directly or indirectly, so that all
+constraints hold. Don't include anything that isn't needed. Packages can need each other in a circle. A version
+that needs a package missing from the registry can't be used.
+If there are several solutions, take the one with the highest version of the first package on the command line, then of the
+second and so on. If several are left, go through all other packages in alphabetical order: not needing the package is
+better than needing it, and a higher version is better than a lower one.
+
+Print "NAME VERSION" for every chosen package, sorted by name. If there is no solution, print "No solution" and exit with
+code 1.
+"""
+
+[[task.cases]]
+args = ["r.json", "app"]
+files = { "r.json" = '{"app": {"1.0.0": {"lib": "^1.0.0"}}, "lib": {"1.0.0": {}, "1.9.0": {}, "1.10.0": {}, "2.0.0": {}}}' }
+stdout = "app 1.0.0\nlib 1.10.0"
+
+[[task.cases]]
+args = ["r.json", "app", "tool"]
+files = { "r.json" = '{"app": {"2.0.0": {"lib": ">=2.0.0"}, "1.0.0": {"lib": "^1.0.0"}}, "tool": {"1.0.0": {"lib": "<2.0.0"}}, "lib": {"1.5.0": {}, "2.1.0": {}}}' }
+stdout = "app 1.0.0\nlib 1.5.0\ntool 1.0.0"
+
+[[task.cases]]
+args = ["r.json", "a", "b"]
+files = { "r.json" = '{"a": {"1.0.0": {"c": ""}, "2.0.0": {"c": "==1.0.0"}}, "b": {"1.0.0": {"c": ""}, "2.0.0": {"c": "==2.0.0"}}, "c": {"1.0.0": {}, "2.0.0": {}}}' }
+stdout = "a 2.0.0\nb 1.0.0\nc 1.0.0"
+
+[[task.cases]]
+args = ["r.json", "b", "a"]
+files = { "r.json" = '{"a": {"1.0.0": {"c": ""}, "2.0.0": {"c": "==1.0.0"}}, "b": {"1.0.0": {"c": ""}, "2.0.0": {"c": "==2.0.0"}}, "c": {"1.0.0": {}, "2.0.0": {}}}' }
+stdout = "a 1.0.0\nb 2.0.0\nc 2.0.0"
+
+[[task.cases]]
+args = ["r.json", "lib ^0.2.1"]
+files = { "r.json" = '{"lib": {"0.2.0": {}, "0.2.5": {}, "0.3.0": {}, "1.0.0": {}}}' }
+stdout = "lib 0.2.5"
+
+[[task.cases]]
+args = ["r.json", "x"]
+files = { "r.json" = '{"x": {"1.0.0": {"y": ">1.0.0"}}, "y": {"1.0.0": {}}}' }
+stdout = "No solution"
+exit = 1
+
+[[task.cases]]
+args = ["r.json", "m"]
+files = { "r.json" = '{"m": {"2.0.0": {"ghost": ""}, "1.0.0": {}}}' }
+stdout = "m 1.0.0"
+
+[[task.cases]]
+args = ["r.json", "p"]
+files = { "r.json" = '{"p": {"1.0.0": {"q": "^1.0.0"}}, "q": {"1.0.0": {"p": "==1.0.0"}, "1.1.0": {"p": "==2.0.0"}}}' }
+stdout = "p 1.0.0\nq 1.0.0"
+
+[[task.cases]]
+args = ["r.json", "s"]
+files = { "r.json" = '{"s": {"1.0.0": {"d": "", "t": ""}}, "d": {"1.0.0": {"u": ""}, "2.0.0": {"u": "<3.0.0"}}, "t": {"1.0.0": {}, "2.0.0": {"u": ">=3.0.0"}}, "u": {"2.0.0": {}, "3.0.0": {}}, "v": {"1.0.0": {}}}' }
+stdout = "d 2.0.0\ns 1.0.0\nt 1.0.0\nu 2.0.0"
+
+[[task.cases]]
+args = ["r.json", "lib >=1.0.0", "lib !=1.9.0,<1.10.0"]
+files = { "r.json" = '{"lib": {"1.0.0": {}, "1.9.0": {}, "1.10.0": {}}}' }
+stdout = "lib 1.0.0"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "mini-vcs"
+prompt = """
+A tiny version control system for the .note files in the current folder. Ignore subfolders and all other files. Keep its data in a
+file or folder called .vcs in the current folder, so it is remembered between runs.
+
+init: start a repository with the branch "main" and print "Initialized".
+status: compare the files with the last commit of the current branch. Print "new: FILE", "changed: FILE" or "deleted: FILE" for
+each difference, sorted by file name, or "clean" if there are none. Before the first commit every file is new.
+commit MESSAGE: save all files and print "Commit N". Commits are numbered 1, 2, 3 and so on, over all branches together.
+log: print "N MESSAGE" for every commit in the history of the current branch, including those that came in through merges,
+highest number first.
+branch NAME: create a branch at the current commit, without switching to it, and print "Created NAME".
+switch NAME: go to another branch: make the .note files the same as in its last commit, and print "On NAME".
+merge NAME: bring the changes of another branch into the current one.
+
+For merge, the cases are:
+- The last commit of NAME is already in the current branch's history: print "Already up to date".
+- The last commit of the current branch is in the history of NAME: move the current branch to the last commit of NAME without a
+  new commit, update the files and print "Fast-forward to N" with that commit's number.
+- Otherwise compare both branches with their newest common commit, the one with the highest number. A file that changed on one side
+  only, which includes being added or deleted, is taken from that side. A file that ended up the same on both sides is fine.
+  If a file changed differently on both sides, print "Conflict: FILE" for each such file, sorted by name, exit with code 1 and change
+  nothing. Without conflicts, update the files, make a commit with the message "Merge NAME" whose history includes both
+  branches, and print "Commit N".
+
+Other problems print a message to standard error and exit with code 1, changing nothing: "Already initialized" for a second init,
+"Not initialized" for any other command before init, "Nothing to commit" if status is clean, "Branch exists", "No such branch", and
+"Uncommitted changes" for switch and merge when status isn't clean. Check for a missing branch before uncommitted changes.
+branch, switch and merge are only used after the first commit.
+"""
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1", "notes.md" = "x" }, args = ["status"], exit = 1 },
+  { args = ["init"], stdout = "Initialized" },
+  { args = ["init"], exit = 1 },
+  { args = ["status"], stdout = "new: a.note" },
+  { args = ["commit", "first one"], stdout = "Commit 1" },
+  { args = ["status"], stdout = "clean" },
+  { args = ["commit", "again"], exit = 1 },
+  { args = ["log"], stdout = "1 first one" },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1", "b.note" = "1", "c.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "base"], stdout = "Commit 1" },
+  { files = { "a.note" = "2", "d.note" = "1" }, remove = ["b.note"], args = ["status"], stdout = "changed: a.note\ndeleted: b.note\nnew: d.note" },
+  { args = ["commit", "more"], stdout = "Commit 2" },
+  { args = ["status"], stdout = "clean" },
+  { args = ["log"], stdout = "2 more\n1 base" },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "one"], stdout = "Commit 1" },
+  { args = ["branch", "dev"], stdout = "Created dev" },
+  { args = ["switch", "dev"], stdout = "On dev" },
+  { files = { "a.note" = "2", "b.note" = "new" }, args = ["commit", "two"], stdout = "Commit 2" },
+  { args = ["switch", "main"], stdout = "On main", files_after = { "a.note" = "1" }, missing_after = ["b.note"] },
+  { args = ["log"], stdout = "1 one" },
+  { args = ["switch", "dev"], stdout = "On dev", files_after = { "a.note" = "2", "b.note" = "new" } },
+  { args = ["log"], stdout = "2 two\n1 one" },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "one"], stdout = "Commit 1" },
+  { args = ["branch", "x"], stdout = "Created x" },
+  { args = ["branch", "x"], exit = 1 },
+  { files = { "a.note" = "dirty" }, args = ["switch", "x"], exit = 1, files_after = { "a.note" = "dirty" } },
+  { args = ["merge", "x"], exit = 1 },
+  { args = ["switch", "nope"], exit = 1 },
+  { args = ["commit", "two"], stdout = "Commit 2" },
+  { args = ["switch", "x"], stdout = "On x", files_after = { "a.note" = "1" } },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1", "b.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "base"], stdout = "Commit 1" },
+  { args = ["branch", "dev"], stdout = "Created dev" },
+  { args = ["switch", "dev"], stdout = "On dev" },
+  { files = { "a.note" = "2" }, args = ["commit", "dev work"], stdout = "Commit 2" },
+  { args = ["switch", "main"], stdout = "On main" },
+  { files = { "b.note" = "2" }, args = ["commit", "main work"], stdout = "Commit 3" },
+  { args = ["merge", "dev"], stdout = "Commit 4", files_after = { "a.note" = "2", "b.note" = "2" } },
+  { args = ["status"], stdout = "clean" },
+  { args = ["log"], stdout = "4 Merge dev\n3 main work\n2 dev work\n1 base" },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1", "b.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "base"], stdout = "Commit 1" },
+  { args = ["branch", "dev"], stdout = "Created dev" },
+  { args = ["switch", "dev"], stdout = "On dev" },
+  { files = { "a.note" = "2" }, remove = ["b.note"], args = ["commit", "dev work"], stdout = "Commit 2" },
+  { args = ["switch", "main"], stdout = "On main", files_after = { "b.note" = "1" } },
+  { files = { "a.note" = "3", "b.note" = "9" }, args = ["commit", "main work"], stdout = "Commit 3" },
+  { args = ["merge", "dev"], stdout = "Conflict: a.note\nConflict: b.note", exit = 1, files_after = { "a.note" = "3", "b.note" = "9" } },
+  { args = ["status"], stdout = "clean" },
+  { args = ["log"], stdout = "3 main work\n1 base" },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "base"], stdout = "Commit 1" },
+  { args = ["branch", "dev"], stdout = "Created dev" },
+  { args = ["switch", "dev"], stdout = "On dev" },
+  { files = { "a.note" = "2" }, args = ["commit", "next"], stdout = "Commit 2" },
+  { args = ["merge", "main"], stdout = "Already up to date" },
+  { args = ["switch", "main"], stdout = "On main" },
+  { args = ["merge", "dev"], stdout = "Fast-forward to 2", files_after = { "a.note" = "2" } },
+  { args = ["merge", "dev"], stdout = "Already up to date" },
+  { args = ["log"], stdout = "2 next\n1 base" },
+]
+
+[[task.cases]]
+steps = [
+  { remove = ["*.note"], files = { "a.note" = "1", "b.note" = "1" }, args = ["init"], stdout = "Initialized" },
+  { args = ["commit", "base"], stdout = "Commit 1" },
+  { args = ["branch", "dev"], stdout = "Created dev" },
+  { args = ["switch", "dev"], stdout = "On dev" },
+  { files = { "a.note" = "2" }, args = ["commit", "dev 1"], stdout = "Commit 2" },
+  { args = ["switch", "main"], stdout = "On main" },
+  { files = { "b.note" = "2", "c.note" = "same" }, args = ["commit", "main 1"], stdout = "Commit 3" },
+  { args = ["merge", "dev"], stdout = "Commit 4" },
+  { args = ["switch", "dev"], stdout = "On dev", missing_after = ["c.note"] },
+  { files = { "a.note" = "5", "c.note" = "same" }, args = ["commit", "dev 2"], stdout = "Commit 5" },
+  { args = ["switch", "main"], stdout = "On main", files_after = { "a.note" = "2" } },
+  { args = ["merge", "dev"], stdout = "Commit 6", files_after = { "a.note" = "5", "b.note" = "2", "c.note" = "same" } },
+]
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "cron-next"
+prompt = """
+Usage: main.py EXPRESSION START N. Print the next N times that match a cron expression, strictly after START, one per line. START and
+the output look like "2025-03-10 10:07".
+
+The expression has five fields separated by spaces: minute (0-59), hour (0-23), day of the month (1-31), month (1-12 or JAN-DEC) and
+weekday (0-7 or SUN-SAT, where 0 and 7 are both Sunday). Names ignore upper and lower case, and SUN counts as 0. A field is a
+comma-separated list of parts. A part is *, a single value, or a range like 1-5. * and ranges can have a step, as in */15 or 1-10/3,
+which takes every such value starting with the first. A single value can't have a step.
+
+A time matches when all fields match, with one exception: if both the day of the month and the weekday are something other than
+exactly *, a day matches when at least one of the two matches.
+
+If the expression isn't valid, which includes values outside the limits, ranges that run backwards and a step of 0, print "Invalid
+expression" to standard error and exit with code 1. Look at most 10 years ahead of START. If nothing matches in that time, print
+"never". The program must answer within a few seconds, even for rare dates.
+"""
+
+[[task.cases]]
+args = ["*/15 * * * *", "2025-03-10 10:07", "3"]
+stdout = "2025-03-10 10:15\n2025-03-10 10:30\n2025-03-10 10:45"
+
+[[task.cases]]
+args = ["0 9 * * MON-FRI", "2025-03-14 09:00", "2"]
+stdout = "2025-03-17 09:00\n2025-03-18 09:00"
+
+[[task.cases]]
+args = ["0 0 13 * 5", "2025-06-01 00:00", "4"]
+stdout = "2025-06-06 00:00\n2025-06-13 00:00\n2025-06-20 00:00\n2025-06-27 00:00"
+
+[[task.cases]]
+args = ["30 23 31 * *", "2025-01-31 23:30", "2"]
+stdout = "2025-03-31 23:30\n2025-05-31 23:30"
+
+[[task.cases]]
+args = ["0 12 29 2 *", "2025-01-01 00:00", "2"]
+stdout = "2028-02-29 12:00\n2032-02-29 12:00"
+
+[[task.cases]]
+args = ["5-10/2,59 0 1 jan 7", "2025-12-31 23:00", "5"]
+stdout = "2026-01-01 00:05\n2026-01-01 00:07\n2026-01-01 00:09\n2026-01-01 00:59\n2026-01-04 00:05"
+
+[[task.cases]]
+args = ["*/20 */12 */10 * *", "2025-02-21 12:40", "3"]
+stdout = "2025-03-01 00:00\n2025-03-01 00:20\n2025-03-01 00:40"
+
+[[task.cases]]
+args = ["0 0 30 2 *", "2025-01-01 00:00", "1"]
+stdout = "never"
+
+[[task.cases]]
+args = ["60 * * * *", "2025-01-01 00:00", "1"]
+exit = 1
+
+[[task.cases]]
+args = ["* * * *", "2025-01-01 00:00", "1"]
+exit = 1
+
+[[task.cases]]
+args = ["10-5 * * * *", "2025-01-01 00:00", "1"]
+exit = 1
+
+[[task.cases]]
+args = ["5/10 * * * *", "2025-01-01 00:00", "1"]
+exit = 1
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "job-scheduler"
+prompt = """
+Simulate workers that carry out jobs. The first line of standard input is "workers N". Every other line is a job:
+"job NAME ARRIVAL DURATION PRIORITY", optionally followed by "after A,B", the jobs that must be finished first. Times are whole
+numbers, and durations are at least 1.
+
+A job is ready as soon as its arrival time has come and all jobs in its "after" list are finished. Whenever workers are free and jobs
+are ready, the best job goes to the free worker with the lowest number, and so on until there are no free workers or no ready
+jobs. Workers are numbered from 1. A running job is never interrupted. When a job finishes at some time, its worker is free again and
+jobs that waited for it are ready at that same time, before any job is started at that time.
+
+The best job has the highest current priority. The current priority is PRIORITY plus 1 for every full 10 time units since the job
+became ready. Between equals the earlier arrival time wins, and then the alphabetically first name.
+
+Print "T worker W starts NAME" for every start, in order of time and then in the order the jobs were given out. Then print "finished at T"
+with the time the last job finished, and "average wait: X" with two decimals, where the wait of a job is the time between
+becoming ready and starting. If no job ran at all, use 0 and 0.00. If some jobs can never run, because they wait for each
+other or for an unknown job, add a last line "stuck: A, B" with their names sorted, and exit with code 1.
+"""
+
+[[task.cases]]
+stdin = "workers 1\njob a 0 5 1\njob b 1 3 1\njob c 2 1 9\n"
+stdout = "0 worker 1 starts a\n5 worker 1 starts c\n6 worker 1 starts b\nfinished at 9\naverage wait: 2.67"
+
+[[task.cases]]
+stdin = "workers 2\njob a 0 4 1\njob b 0 2 1\njob c 0 1 5 after a,b\njob d 0 6 1 after b\n"
+stdout = "0 worker 1 starts a\n0 worker 2 starts b\n2 worker 2 starts d\n4 worker 1 starts c\nfinished at 8\naverage wait: 0.00"
+
+[[task.cases]]
+stdin = "workers 1\njob long 0 25 1\njob low 1 5 1\njob high 20 5 3\n"
+stdout = "0 worker 1 starts long\n25 worker 1 starts low\n30 worker 1 starts high\nfinished at 35\naverage wait: 11.33"
+
+[[task.cases]]
+stdin = "workers 1\njob a 0 30 5\njob b 0 10 1 after a\njob c 5 10 2\n"
+stdout = "0 worker 1 starts a\n30 worker 1 starts c\n40 worker 1 starts b\nfinished at 50\naverage wait: 11.67"
+
+[[task.cases]]
+stdin = "workers 1\njob b 10 1 1\njob a 3 2 1\n"
+stdout = "3 worker 1 starts a\n10 worker 1 starts b\nfinished at 11\naverage wait: 0.00"
+
+[[task.cases]]
+stdin = "workers 1\njob a 0 1 1\njob b 0 1 1 after c\njob c 0 1 1 after b\njob d 0 1 1 after zzz\n"
+stdout = "0 worker 1 starts a\nfinished at 1\naverage wait: 0.00\nstuck: b, c, d"
+exit = 1
+
+[[task.cases]]
+stdin = "workers 3\njob z 0 2 1\njob y 0 1 1\njob x 0 3 1\njob w 0 1 1\n"
+stdout = "0 worker 1 starts w\n0 worker 2 starts x\n0 worker 3 starts y\n1 worker 1 starts z\nfinished at 3\naverage wait: 0.25"
+
+[[task.cases]]
+stdin = "workers 2\njob a 0 1 1 after a\n"
+stdout = "finished at 0\naverage wait: 0.00\nstuck: a"
+exit = 1
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "parking-fees"
+prompt = """
+Usage: main.py FILE. Calculate parking fees. Every line of the file is a stay, "PLATE IN OUT", with times like 2025-03-10T09:00. Skip
+blank lines.
+
+A stay of 15 minutes or less is free. Any longer stay is charged per started hour, counted from the time of entry, including
+the first 15 minutes. An hour costs 100 if it starts at 08:00 or later and before 20:00, and 40 otherwise. An hour that starts
+on a Sunday costs half of that. For every period of 24 hours, counted from the time of entry, at most 900 is charged.
+
+Regular customers get a discount: of all the stays of a plate that enter in the same calendar month and aren't free, the first two are
+charged in full and every later one gets 20% off its final fee. What counts is the order of the entry times, not the order
+of the file.
+
+Print "PLATE FEE" for each stay in the order of the file. If OUT is before IN, print "PLATE error" and ignore the stay in every other
+way. Then print "total PLATE SUM" for each plate with at least one valid stay, sorted by plate.
+"""
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "AB1 2025-03-10T09:00 2025-03-10T09:15\nAB1 2025-03-10T10:00 2025-03-10T10:16\n" }
+stdout = "AB1 0\nAB1 100\ntotal AB1 100"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "Z9 2025-03-10T18:30 2025-03-10T21:31\n\nA1 2025-03-10T07:30 2025-03-10T09:30\n" }
+stdout = "Z9 280\nA1 140\ntotal A1 140\ntotal Z9 280"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "C 2025-03-10T08:00 2025-03-11T08:00\nD 2025-03-10T08:00 2025-03-11T10:00\n" }
+stdout = "C 900\nD 1100\ntotal C 900\ntotal D 1100"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "S 2025-03-08T22:30 2025-03-09T01:30\nT 2025-03-09T10:00 2025-03-09T12:00\n" }
+stdout = "S 100\nT 100\ntotal S 100\ntotal T 100"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = """
+C 2025-04-03T10:00 2025-04-03T12:00
+C 2025-04-01T10:00 2025-04-01T11:00
+C 2025-04-02T10:00 2025-04-02T10:10
+C 2025-04-02T12:00 2025-04-02T13:00
+C 2025-05-01T10:00 2025-05-01T11:00
+""" }
+stdout = "C 160\nC 100\nC 0\nC 100\nC 100\ntotal C 460"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "X 2025-01-02T10:00 2025-01-02T09:00\nY 2025-01-02T10:00 2025-01-02T10:00\n" }
+stdout = "X error\nY 0\ntotal Y 0"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = "W 2025-03-08T08:00 2025-03-10T09:00\n" }
+stdout = "W 1900\ntotal W 1900"
+
+[[task.cases]]
+args = ["p.txt"]
+files = { "p.txt" = """
+K 2025-04-07T10:00 2025-04-07T09:00
+K 2025-04-08T10:00 2025-04-08T11:00
+K 2025-04-09T10:00 2025-04-09T11:00
+K 2025-04-10T08:00 2025-04-11T09:00
+L 2025-04-10T08:00 2025-04-10T09:00
+""" }
+stdout = "K error\nK 100\nK 100\nK 800\nL 100\ntotal K 1000\ntotal L 100"
+
+# ------------------------------------------------------------------------------------------------
+[[task]]
+id = "markdown-html"
+prompt = """
+Convert a small subset of Markdown from standard input to HTML. Put every block on its own line, without blank lines between them.
+
+Blocks:
+- One to six # characters and a space start a heading: "## Plan" becomes <h2>Plan</h2>.
+- A line with only three backticks starts a code block, which runs to the next such line: <pre><code>TEXT</code></pre>. Keep the lines
+  between them exactly as they are, including blank ones, without a line break before </code>.
+- Lines that start with "- " are items of an unordered list (ul), and lines that start with a number, a dot and a space are items of
+  an ordered list (ol). Two spaces of indentation per level make an item part of a list inside the item above it.
+- Blank lines separate blocks. Any other lines next to each other form one paragraph, joined with single spaces: <p>TEXT</p>.
+Headings, code blocks and lists also end a paragraph without a blank line between them, and any line that isn't an item ends a list. When the
+kind of list changes at the same level, a new list begins.
+
+Lists are written with one tag per line, like this, for the items "- a", "  - b" and "- c":
+<ul>
+<li>a
+<ul>
+<li>b</li>
+</ul>
+</li>
+<li>c</li>
+</ul>
+
+Inside headings, items and paragraphs, `x` becomes <code>x</code>, **x** becomes <strong>x</strong>, *x* becomes <em>x</em> and [text](url)
+becomes <a href="url">text</a>. Bold, italic and link texts can contain each other, but nothing is changed inside `x`. A backslash before
+* ` [ or another backslash makes that character ordinary text, and the backslash disappears, except inside code. A marker
+without a partner stays as it is. Everywhere, including code and urls, write & as &amp;, < as &lt; and > as &gt;.
+"""
+
+[[task.cases]]
+stdin = "# Title\n\nHello *big* **bad** world\nnext line\n"
+stdout = "<h1>Title</h1>\n<p>Hello <em>big</em> <strong>bad</strong> world next line</p>"
+
+[[task.cases]]
+stdin = "- one\n- two\n  - a\n  - b\n- three\n"
+stdout = "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</li>\n<li>three</li>\n</ul>"
+
+[[task.cases]]
+stdin = "1. x\n2. y\n- z\n"
+stdout = "<ol>\n<li>x</li>\n<li>y</li>\n</ol>\n<ul>\n<li>z</li>\n</ul>"
+
+[[task.cases]]
+stdin = "```\nif a < b:\n    **no**\n\n# x\n```\nafter\n"
+stdout = "<pre><code>if a &lt; b:\n    **no**\n\n# x</code></pre>\n<p>after</p>"
+
+[[task.cases]]
+stdin = "Use `a*b*c` and `<b>` & more\n"
+stdout = "<p>Use <code>a*b*c</code> and <code>&lt;b&gt;</code> &amp; more</p>"
+
+[[task.cases]]
+stdin = "**bold *both* end** [a *b*](http://x.y/?a=1&b=2)\n"
+stdout = "<p><strong>bold <em>both</em> end</strong> <a href=\"http://x.y/?a=1&amp;b=2\">a <em>b</em></a></p>"
+
+[[task.cases]]
+stdin = "\\*not\\* 2 * 3 \\`x\\` a\\\\b \\[c](d)\n"
+stdout = "<p>*not* 2 * 3 `x` a\\b [c](d)</p>"
+
+[[task.cases]]
+stdin = "text\n## Sub *x*\n- a `b`\nmore\n"
+stdout = "<p>text</p>\n<h2>Sub <em>x</em></h2>\n<ul>\n<li>a <code>b</code></li>\n</ul>\n<p>more</p>"
+
+[[task.cases]]
+stdin = "- a\n  1. b\n    - c\n  2. d\n- e\n"
+stdout = "<ul>\n<li>a\n<ol>\n<li>b\n<ul>\n<li>c</li>\n</ul>\n</li>\n<li>d</li>\n</ol>\n</li>\n<li>e</li>\n</ul>"
+
+[[task.cases]]
+stdin = "#nospace\n####### seven\n"
+stdout = "<p>#nospace ####### seven</p>"

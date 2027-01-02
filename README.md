@@ -4,8 +4,8 @@
 ![Python](https://img.shields.io/badge/python-3.12+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 
-Describe a small Python project in plain words. Five AI agents plan and write it, CodeHive runs it in
-a locked-down container, and a fixer agent repairs it when it breaks.
+Describe a small Python project in plain words. AI agents plan and write it, and CodeHive runs it in a
+locked-down container. A tester agent checks its answers, and a fixer agent repairs what is wrong.
 
 It also comes with a benchmark that asks an uncomfortable question: **do five agents write better
 programs than one good prompt?**
@@ -17,19 +17,28 @@ flowchart LR
     R[Your request] --> P[Planner] --> S[Researcher] --> A[Architect] --> C[Coder]
     R -. "one-prompt mode" .-> C
     C --> X{"Run in the<br/>Docker sandbox"}
-    X -- works --> D[Project folder]
     X -- "error or timeout" --> F[Fixer]
+    X -- "it runs" --> Y{"Run the tests in<br/>the sandbox"}
+    R --> T["Tester<br/>(never sees the code)"] --> Y
+    Y -- "wrong answers" --> F
     F -- "changed files,<br/>up to 3 attempts" --> X
+    Y -- "tests pass" --> D[Project folder]
 ```
 
 - Every agent sees your original request, so details don't get lost on the way to the coder.
-- The coder also gives an example of how to run the program. That example is what gets checked.
+- The coder also gives an example of how to run the program. The first check is whether that example
+  runs without an error.
+- For command-line tools and general projects, the tester then writes up to 8 tests from your request
+  alone. It never sees the program, so it can't copy the program's mistakes.
+- The tester can be wrong too. The fixer works out each failed test from your request and may reject
+  the test instead of changing the program. A change only stays when more of the other tests pass.
 - The fixer returns only the files it changed. The rest of the project stays as it was.
 - Each run creates a folder in `generated_projects/`. `generated_code/` is a copy of the latest one.
 
 | Project type | Passes the check when |
 |---|---|
-| CLI tool, machine learning script, general project | the example run ends with exit code 0 within 10 seconds |
+| CLI tool, general project | the example run ends with exit code 0 within 10 seconds, and the program passes every test that wasn't rejected |
+| Machine learning script | the example run ends with exit code 0 within 10 seconds |
 | Flask API | the server answers on port 5000 without a server error |
 | Streamlit app | the page loads without an exception |
 
@@ -69,41 +78,51 @@ name that the model made up can't bring in someone else's code.
 
 ## Benchmark
 
-There are 40 small command-line tasks: [10 for tuning](benchmark/dev.toml) and
-[30 held out](benchmark/test.toml) for the final measurement. Hidden tests run each program and compare
-its output and exit code with fixed answers, so no model judges another model's work. A task only
-counts as solved when all its tests pass, and the fixer never sees them.
+There are 50 command-line tasks: 20 for tuning, [10 easy](benchmark/dev.toml) and
+[10 hard](benchmark/dev-hard.toml), and [30 held out](benchmark/test.toml) for the final measurement.
+Hidden tests run each program and compare its output, exit code and, where it matters, the files it
+leaves behind with fixed answers, so no model judges another model's work. A task only counts as
+solved when all its hidden tests pass, and no agent ever sees them.
 
-Each program is graded twice, as first written and after the fix loop, which shows what the fixer adds.
+Each program is graded three times: as first written, after the fixer made it run, and after the
+tester and the fixer checked its answers. That shows what each step adds.
 
 ### Results
 
 **Not measured yet.** This table will be filled from a saved run on the 30 held-out tasks.
 
-| Version | Tasks solved | 95% interval | Hidden cases passed | Cost per task | Time per task |
+| Version | Tasks solved | 95% interval | Wrong, but passed its own check | Cost per task | Time per task |
 |---|--:|--:|--:|--:|--:|
 | One prompt | | | | | |
 | One prompt + fixer | | | | | |
+| One prompt + fixer + tests | | | | | |
 | Five agents, fixer off | | | | | |
 | Five agents | | | | | |
+| Five agents + tests | | | | | |
+
+"Five agents" are the planner, researcher, architect, coder and fixer.
 
 ### Run it yourself
 
 ```bash
 python -m benchmark.run --verify                # check the tasks, free
 python -m benchmark.run --split dev --limit 2   # a quick try
-python -m benchmark.run --split dev             # all tuning tasks
+python -m benchmark.run --split dev             # the easy tuning tasks
+python -m benchmark.run --split dev-hard        # the hard tuning tasks
 python -m benchmark.run --split test --runs 3   # the final measurement
 ```
 
 Everything except `--verify` uses your OpenAI credit and stops at about $1 unless you change
 `--max-cost`. Each run saves its table, every generated program and every fix attempt in
-`benchmark/results/`. Runs with `--limit` are marked as trials, and Git ignores them.
+`benchmark/results/`. With `--reuse FILE`, only the test step runs again, on the programs of a saved
+run. Runs with `--limit` or `--tasks` are marked as trials, and Git ignores them.
 
 ## Where it falls short
 
-- **"Passed" means it ran, not that it is right.** The check uses an example the coder chose itself. A
-  program can pass it and still give wrong answers. The benchmark exists to measure that gap.
+- **"Passed" doesn't mean it is right.** The same model writes the program and the tests, so it can
+  misread your request the same way twice. The benchmark counts how often that happens.
+- **Only what a program prints is tested**, along with its exit code. The tester doesn't check files
+  that a program writes, and it skips web apps and machine learning scripts.
 - **The benchmark covers small command-line programs only.** It says nothing about Flask, Streamlit or
   machine learning projects, or about anything bigger.
 - **The tasks were drafted with AI help**, together with their expected answers and reference
@@ -121,12 +140,13 @@ pytest -n 4
 ```
 
 The tests use real containers and prepared model answers, so they need Docker but no API key. They
-cover each limit of the sandbox. GitHub runs them on every pull request.
+cover the sandbox's main limits: network, secrets, file access, user, memory, processes, output and time.
+GitHub runs them on every pull request.
 
 ## Project layout
 
 ```
-agents/           the prompts of the five agents, and one shared model client
+agents/           the prompts of the six agents, and one shared model client
 orchestration/    the pipeline (controller.py) and the container runner (sandbox.py)
 sandbox/          the Docker image that generated projects run in
 benchmark/        tasks, hidden tests, reference solutions and the runner

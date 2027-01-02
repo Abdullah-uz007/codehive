@@ -8,6 +8,9 @@ case share files.
 Job: {"mode": "script" | "flask" | "streamlit", "entry": "main.py", "timeout": 10,
       "project": {"main.py": "print(1)"},
       "cases": [{"files": {"in.txt": "..."}, "steps": [{"args": [], "stdin": ""}]}]}
+
+A step can also delete files ("remove", with patterns such as *.txt) and write files ("files")
+before it runs, and ask for the content of files afterwards ("read").
 """
 import json
 import os
@@ -40,6 +43,10 @@ def write_files(folder, files):
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="")
+
+
+def read_text(path):
+    return path.read_bytes().decode("utf-8", "replace") if path.is_file() else None
 
 
 def read_output(path):
@@ -127,6 +134,10 @@ def main():
         write_files(cwd, case.get("files", {}))
         steps = []
         for step in case["steps"]:
+            for pattern in step.get("remove", []):
+                for path in list(cwd.glob(pattern)):
+                    path.unlink()
+            write_files(cwd, step.get("files", {}))
             if job["mode"] == "flask":
                 steps.append(run_flask(entry, cwd, timeout))
             elif job["mode"] == "streamlit":
@@ -135,6 +146,7 @@ def main():
             else:
                 command = [sys.executable, entry, *step.get("args", [])]
                 steps.append(run_to_end(command, cwd, timeout, step.get("stdin", "")))
+            steps[-1]["files"] = {name: read_text(cwd / name) for name in step.get("read", [])}
         results.append(steps)
         shutil.rmtree(cwd, ignore_errors=True)
     json.dump(results, sys.stdout)

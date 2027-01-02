@@ -33,17 +33,17 @@ def test_every_agent_sees_the_original_request(make_controller):
     )
     result = controller.run("print exactly 42")
     assert [agent for agent, _ in controller.llm.asked] == [
-        "planner", "researcher", "architect", "coder",
+        "planner", "researcher", "architect", "coder", "tester",
     ]
     assert all(values["request"] == "print exactly 42" for _, values in controller.llm.asked)
     assert result["execution"]["status"] == "passed"
     assert (controller.latest_dir / "main.py").read_text() == "x = 1"
 
 
-def test_single_strategy_only_calls_the_coder(make_controller):
+def test_single_strategy_skips_the_planning_agents(make_controller):
     controller = make_controller(FakeSandbox(step()), coder=[project(main="x = 1")])
     controller.run("anything", strategy="single")
-    assert [agent for agent, _ in controller.llm.asked] == ["coder"]
+    assert [agent for agent, _ in controller.llm.asked] == ["coder", "tester"]
 
 
 def test_a_partial_fix_keeps_the_other_files(make_controller):

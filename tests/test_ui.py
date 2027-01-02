@@ -12,6 +12,7 @@ RESULT = {
         "files": [{"name": "main.py", "code": "print(1)"}, {"name": "README.md", "code": "hi"}],
         "example_run": {"args": ["a b"], "stdin": ""},
     },
+    "tests": [],
     "usage": {"model": "fake", "calls": 5, "input_tokens": 1, "output_tokens": 2},
 }
 
@@ -48,6 +49,18 @@ def test_an_unchecked_project_is_not_shown_as_a_success(monkeypatch):
     app = press_run(monkeypatch, result)
     assert "not checked" in app.warning[0].value
     assert not app.success
+
+
+def test_written_tests_are_shown_with_their_status(monkeypatch):
+    test = {"name": "adds", "steps": [], "passed": True, "rejected": None}
+    result = RESULT | {
+        "execution": {"status": "passed", "stdout": "3"}, "fix_attempts": [],
+        "tests": [test, test | {"name": "odd", "passed": False, "rejected": "not in the request"}],
+    }
+    app = press_run(monkeypatch, result)
+    assert "passed 1 test(s)" in app.success[0].value
+    labels = [e.label for e in app.expander]
+    assert "Test 1: adds (passed)" in labels and "Test 2: odd (rejected)" in labels
 
 
 def test_errors_are_readable(monkeypatch):

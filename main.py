@@ -22,6 +22,10 @@ def main():
     execution = result["execution"]
     print(f"\nProject folder: {result['project_dir']}")
     print(f"Check: {execution['status']} after {len(result['fix_attempts'])} fix attempt(s)")
+    if result["tests"]:
+        rejected = sum(bool(t["rejected"]) for t in result["tests"])
+        passed = sum(bool(t["passed"] and not t["rejected"]) for t in result["tests"])
+        print(f"Tests: {passed} of {len(result['tests'])} passed, {rejected} rejected as wrong")
     if execution.get("error"):
         print(execution["error"])
     sys.exit(0 if execution["status"] == "passed" else 1)

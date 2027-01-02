@@ -10,6 +10,8 @@ class FakeLLM:
     """Gives each agent's prepared answers in order, and remembers what it was asked."""
 
     def __init__(self, **answers):
+        # Most tests aren't about the tester, so by default it writes no tests.
+        answers = {"tester": [{"tests": []}], **answers}
         self.answers = {agent: list(items) for agent, items in answers.items()}
         self.asked = []
 

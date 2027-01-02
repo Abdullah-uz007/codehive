@@ -15,8 +15,10 @@ st.caption("Describe a small Python project. CodeHive writes it, runs it in a sa
 def show_status(result):
     execution = result["execution"]
     fixes = len(result["fix_attempts"])
+    tests = [t for t in result["tests"] if not t["rejected"]]
     if execution["status"] == "passed":
-        st.success(f"The project ran without errors after {fixes} fix attempt(s).")
+        checked = f"ran and passed {len(tests)} test(s)" if tests else "ran without errors"
+        st.success(f"The project {checked} after {fixes} fix attempt(s).")
     elif execution["status"] == "failed":
         st.error(f"The project failed its check after {fixes} fix attempt(s).")
     else:
@@ -43,6 +45,16 @@ def show_check(result):
     if result["execution"].get("stdout"):
         st.write("Output")
         st.code(result["execution"]["stdout"], language="text")
+    if result["tests"]:
+        st.write("Tests written from your request")
+        st.caption("The tester never sees the program. Its tests can be wrong, so the fixer can reject them.")
+    for number, test in enumerate(result["tests"], 1):
+        status = "rejected" if test["rejected"] else "passed" if test["passed"] else "failed"
+        with st.expander(f"Test {number}: {test['name']} ({status})"):
+            if test["rejected"]:
+                st.write("Why the fixer rejected it")
+                st.code(test["rejected"], language="text")
+            st.json(test["steps"])
     for attempt in result["fix_attempts"]:
         with st.expander(f"Fix attempt {attempt['number']}: {attempt['status']}"):
             st.write("What the fixer was told")
