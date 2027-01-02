@@ -29,6 +29,7 @@ PROJECT_TYPES = list(PROJECTS)
 # Only these print answers that can be known before the program exists.
 TESTED_TYPES = ("CLI Tool", DEFAULT_TYPE)
 STRATEGIES = ("agents", "single")
+DEFAULT_STRATEGY = "single"  # five agents cost more and were not clearly better in the benchmark
 MAX_FIXES = 3
 MAX_TESTS = 8
 
@@ -49,7 +50,7 @@ class CodeHiveController:
 
     # ---------------- MAIN RUN ----------------
 
-    def run(self, request, project_type=DEFAULT_TYPE, strategy="agents"):
+    def run(self, request, project_type=DEFAULT_TYPE, strategy=DEFAULT_STRATEGY):
         """Generate, check, test and repair a project, then copy it to generated_code/."""
         result = self.generate(request, project_type, strategy)
         self.check_and_fix(result)
@@ -58,7 +59,7 @@ class CodeHiveController:
         result["usage"] = self.llm.usage()
         return result
 
-    def generate(self, request, project_type=DEFAULT_TYPE, strategy="agents"):
+    def generate(self, request, project_type=DEFAULT_TYPE, strategy=DEFAULT_STRATEGY):
         """Write a first version. "single" skips the planning agents and asks the coder directly."""
         if project_type not in PROJECTS:
             project_type = DEFAULT_TYPE

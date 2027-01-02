@@ -31,7 +31,7 @@ def test_every_agent_sees_the_original_request(make_controller):
         FakeSandbox(step()),
         planner=[{"steps": []}], researcher=[{}], architect=[{}], coder=[project(main="x = 1")],
     )
-    result = controller.run("print exactly 42")
+    result = controller.run("print exactly 42", strategy="agents")
     assert [agent for agent, _ in controller.llm.asked] == [
         "planner", "researcher", "architect", "coder", "tester",
     ]
@@ -40,9 +40,9 @@ def test_every_agent_sees_the_original_request(make_controller):
     assert (controller.latest_dir / "main.py").read_text() == "x = 1"
 
 
-def test_single_strategy_skips_the_planning_agents(make_controller):
+def test_one_prompt_is_the_default_and_skips_the_planning_agents(make_controller):
     controller = make_controller(FakeSandbox(step()), coder=[project(main="x = 1")])
-    controller.run("anything", strategy="single")
+    controller.run("anything")
     assert [agent for agent, _ in controller.llm.asked] == ["coder", "tester"]
 
 

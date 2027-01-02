@@ -1,12 +1,25 @@
 import json
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import APIStatusError, APITimeoutError
 
 from benchmark import run as bench
 from tests.conftest import FakeLLM, project
+
+
+def test_the_readme_shows_the_saved_results():
+    root = Path(bench.HERE).parent
+    saved = root / "benchmark" / "results" / "2027-01-02-145340-test.json"
+    readme = (root / "README.md").read_text(encoding="utf-8").replace("**", "")
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    rows = [line for line in bench.report(data).splitlines() if line.startswith("| ")]
+    assert len(rows) == 2 + 6 + 3
+    assert [row for row in rows if row not in readme] == []
 
 
 def test_the_splits_have_the_promised_sizes_and_share_no_task():
@@ -72,7 +85,7 @@ class PricedLLM(FakeLLM):
                 "output_tokens": calls * 1000}
 
 
-OPTIONS = Namespace(price=None, max_cost=1.0, runs=1, workers=1, split="dev")
+OPTIONS = Namespace(price=None, max_cost=1.0, runs=1, workers=1, split="dev", give_up=[])
 
 
 @pytest.mark.docker
@@ -149,3 +162,175 @@ def test_an_outage_stops_the_run_and_is_not_counted_as_a_failure():
     assert data["records"] == []
     assert len(data["meta"]["problems"]) == 20
     assert "no internet" in data["meta"]["problems"][0]
+
+
+REQUEST = httpx.Request("POST", "https://example.com")
+
+
+def endless_llm():
+    """A model that keeps writing until the time limit, in every try."""
+    timeout = APITimeoutError(request=REQUEST)
+    return PricedLLM(coder=[timeout], planner=[timeout])
+
+
+@pytest.mark.parametrize("error, answers", [
+    (None, True),
+    (APIStatusError("no access", response=httpx.Response(403, request=REQUEST), body=None), True),
+    (APIStatusError("broken", response=httpx.Response(503, request=REQUEST), body=None), False),
+    (APITimeoutError(request=REQUEST), False),
+])
+def test_an_outage_is_recognised(monkeypatch, error, answers):
+    def retrieve(model):
+        if error:
+            raise error
+
+    client = SimpleNamespace(models=SimpleNamespace(retrieve=retrieve))
+    monkeypatch.setattr(bench, "OpenAI", lambda **_: client)
+    assert bench.api_answers("m") is answers
+
+
+def test_an_answer_that_never_ends_counts_as_not_solved(monkeypatch):
+    monkeypatch.setattr(bench, "api_answers", lambda model: True)
+    data = bench.benchmark(bench.load_tasks("dev")[:2], OPTIONS, SimpleNamespace(), endless_llm)
+    assert data["meta"]["finished"]
+    assert len(data["records"]) == 2 * 2 * 3
+    assert not any(r["solved"] for r in data["records"])
+    text = bench.report(data)
+    assert "| One prompt + fixer + tests | 0/2 (0%) | 0% to 66% | 0 | unknown | unknown |" in text
+    assert "in 4 case(s) the model never finished its answer" in text
+
+
+def test_a_time_out_during_an_outage_is_not_counted_as_a_failure(monkeypatch):
+    monkeypatch.setattr(bench, "api_answers", lambda model: False)
+    data = bench.benchmark(bench.load_tasks("dev")[:2], OPTIONS, SimpleNamespace(), endless_llm)
+    assert data["records"] == []
+    assert "timed out" in data["meta"]["problems"][0]
+
+
+def stages(task, strategy, run=1, solved=(True, True, True)):
+    """The three records of one program: as written, made to run, and tested."""
+    return [
+        record(task, strategy, fixer, good, run) | {"tests": tests}
+        for (fixer, tests), good in zip([(False, False), (True, False), (True, True)], solved)
+    ]
+
+
+def test_versions_are_compared_task_by_task():
+    records = [
+        *stages("a", "single", solved=(False, False, True)),  # the test step repairs it
+        *stages("b", "single", solved=(True, True, False)),  # the test step breaks it
+        *stages("c", "single", solved=(False, False, True)),
+        *stages("d", "single", solved=(False, False, False)),
+    ]
+    new, old = ("single", True, True), ("single", True, False)
+    assert bench.difference(records, new, old)[0] == 0.25
+    assert bench.effect_of_tests(records, "single") == (2, 3, 1, 1)
+    # Runs of one task belong together, so repeating everything doesn't make the interval smaller.
+    assert bench.difference(records * 3, new, old) == bench.difference(records, new, old)
+
+
+def test_the_interval_of_a_difference_is_close_to_the_textbook_formula():
+    records = []
+    for n in range(30):
+        records += stages(f"t{n:02}", "single", solved=(False, False, n < 10))
+    gap, low, high = bench.difference(records, ("single", True, True), ("single", True, False))
+    spread = 1.96 * (1 / 3 * 2 / 3 / 30) ** 0.5
+    assert gap == pytest.approx(1 / 3)
+    assert low == pytest.approx(gap - spread, abs=0.02)
+    assert high == pytest.approx(gap + spread, abs=0.02)
+
+
+def test_an_interrupted_run_is_finished_without_measuring_anything_twice(monkeypatch):
+    measured, saved, online = [], [], []
+
+    def measure(task, strategy, run, *_):
+        if len(measured) == 5 and not online:
+            raise ConnectionError("no internet")
+        measured.append((task["id"], strategy, run))
+        return stages(task["id"], strategy, run)
+
+    monkeypatch.setattr(bench, "measure", measure)
+    monkeypatch.setattr(bench, "system_changed", lambda commit: commit == "other code")
+    tasks = bench.load_tasks("dev")
+    first = bench.benchmark(tasks, OPTIONS, None, PricedLLM, save=lambda d: saved.append(json.dumps(d)))
+    assert len(first["records"]) == 15
+    assert "Incomplete" in bench.report(first)
+    # Every finished program was saved at once, in case the computer is switched off.
+    assert [len(json.loads(text)["records"]) for text in saved] == [3, 6, 9, 12, 15]
+    assert "Incomplete" in bench.report(json.loads(saved[-1]))
+
+    online.append(True)
+    earlier = json.loads(json.dumps(first))
+    whole = bench.benchmark(tasks, OPTIONS, None, PricedLLM, earlier=earlier)
+    assert len(measured) == len(set(measured)) == 20
+    assert len(whole["records"]) == 60
+    text = bench.report(whole)
+    assert "Incomplete" not in text
+    assert "interrupted 1 time(s)" in text
+    assert whole["meta"]["interruptions"][0]["programs_done"] == 5
+
+    for key, value, name in [
+        ("tasks_sha256", "other tasks", "tasks_sha256"), ("commit", "other code", "CodeHive itself"),
+        ("runs", 9, "runs"),
+    ]:
+        changed = {"meta": first["meta"] | {key: value}, "records": []}
+        with pytest.raises(SystemExit, match=name):
+            bench.benchmark(tasks, OPTIONS, None, PricedLLM, earlier=changed)
+
+
+def test_a_commit_that_git_does_not_know_counts_as_another_system():
+    assert bench.system_changed("0" * 40)
+
+
+def test_what_is_given_up_counts_as_not_solved_without_another_try(monkeypatch):
+    measured, online = [], []
+
+    def measure(task, strategy, run, *_):
+        if not online:
+            raise ConnectionError("no internet")
+        measured.append((task["id"], strategy))
+        return stages(task["id"], strategy, run)
+
+    monkeypatch.setattr(bench, "measure", measure)
+    monkeypatch.setattr(bench, "system_changed", lambda commit: False)
+    tasks = bench.load_tasks("dev")
+    first = bench.benchmark(tasks, OPTIONS, None, PricedLLM)
+    online.append(True)
+    options = Namespace(**{**vars(OPTIONS), "give_up": [f"{tasks[0]['id']}:single"]})
+    whole = bench.benchmark(tasks, options, None, PricedLLM, earlier=first)
+    assert whole["meta"]["finished"]
+    assert len(measured) == 19 and (tasks[0]["id"], "single") not in measured
+    text = bench.report(whole)
+    assert "| One prompt + fixer + tests | 9/10 (90%) |" in text
+    assert "| $0.00100 | 3.0 s |" in text  # averages of the nine programs that came
+    assert f"{tasks[0]['id']} (One prompt): 1" in text
+
+
+def test_results_are_saved_even_while_another_program_reads_them(tmp_path, monkeypatch):
+    file = tmp_path / "results.json"
+    file.write_text("old", encoding="utf-8")
+    replace, refusals = Path.replace, [PermissionError("in use"), OSError(22, "Invalid argument")]
+
+    def refuse_twice(self, target):
+        if refusals:
+            raise refusals.pop()
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refuse_twice)
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: None)
+    assert bench.write_whole(file, "new") == file
+    assert file.read_text(encoding="utf-8") == "new"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+def test_money_that_an_interrupted_run_spent_counts_for_the_limit(monkeypatch):
+    def measure(task, strategy, run, *_):
+        return stages(task["id"], strategy, run)  # every program costs $0.001
+
+    monkeypatch.setattr(bench, "measure", measure)
+    monkeypatch.setattr(bench, "system_changed", lambda commit: False)
+    tasks, options = bench.load_tasks("dev"), Namespace(**{**vars(OPTIONS), "max_cost": 0.0055})
+    first = bench.benchmark(tasks, options, None, PricedLLM)
+    assert len(first["records"]) == 6 * 3
+    second = bench.benchmark(tasks, options, None, PricedLLM, earlier=first)
+    assert len(second["records"]) == 7 * 3

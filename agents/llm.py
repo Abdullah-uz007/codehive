@@ -6,12 +6,14 @@ import threading
 from dotenv import load_dotenv
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
+from openai import LengthFinishReasonError
 
 load_dotenv()
 
 DEFAULT_MODEL = "gpt-6-luna"
 DEFAULT_REASONING = "low"
 MAX_TRIES = 2
+MAX_ANSWER = 12_000  # tokens: about three times the longest normal answer, so only endless ones are cut off
 
 
 class AgentError(RuntimeError):
@@ -56,17 +58,17 @@ class LLM:
                 model=self.model,
                 timeout=120,
                 max_retries=3,
+                max_tokens=MAX_ANSWER,
                 model_kwargs={"response_format": {"type": "json_object"}},
                 **options,
             )
         return self._client
 
-    def _count(self, response):
-        usage = getattr(response, "usage_metadata", None) or {}
+    def _count(self, input_tokens, output_tokens):
         with self._lock:
             self.calls += 1
-            self.input_tokens += usage.get("input_tokens", 0)
-            self.output_tokens += usage.get("output_tokens", 0)
+            self.input_tokens += input_tokens
+            self.output_tokens += output_tokens
 
     def ask_json(self, agent, template, **values):
         """Fill in the prompt, call the model and return its JSON object."""
@@ -76,8 +78,15 @@ class LLM:
         client = self._get_client()
         problem = None
         for _ in range(MAX_TRIES):
-            response = client.invoke(messages)
-            self._count(response)
+            try:
+                response = client.invoke(messages)
+            except LengthFinishReasonError as exc:
+                used = exc.completion.usage
+                self._count(used.prompt_tokens, used.completion_tokens)
+                problem = f"the answer was longer than {MAX_ANSWER:,} tokens"
+                continue
+            usage = response.usage_metadata or {}
+            self._count(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
             try:
                 return parse_json(str(response.text))
             except ValueError as exc:  # JSONDecodeError is a ValueError
