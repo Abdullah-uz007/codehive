@@ -10,6 +10,10 @@ locked-down container. A tester agent checks its answers, and a fixer agent repa
 It also comes with a benchmark that asks an uncomfortable question: **do five agents write better
 programs than one good prompt?**
 
+**The answer so far: no.** On 30 hard tasks that the system had never seen, five agents solved 74% and one
+prompt solved 73%, and the agents cost 1.5 times as much. What did help is the tester: it raised the solve
+rate from 63% to 73% and didn't break a single correct program. [See the results](#results).
+
 ## How it works
 
 ```mermaid
@@ -105,25 +109,65 @@ One case was missing, so a fifth rule was added after 130 of the 180 programs:
 
 5. If the model never finishes an answer, the program counts as not solved. This happened on
    `tennis-score` with one prompt: while writing the example input for its program, the model got stuck
-   on one letter and repeated it until the time limit of two minutes, four times in a row, in both runs
-   so far. The benchmark took that for a connection problem and stopped. The third run isn't tried,
+   on one letter and repeated it until the time limit of two minutes, four times in a row, in the first
+   two runs. The benchmark took that for a connection problem and stopped. The third run wasn't tried,
    because each of these requests can cost up to 128,000 tokens. One extra request outside the
    measurement showed the cause. CodeHive itself didn't change during the measurement.
 
 ### Results
 
-**Not measured yet.** This table will be filled from a saved run on the 30 held-out tasks.
+Measured on 2 January 2027 with `gpt-6-luna` (reasoning: low), on the version of commit `44c1d04`: 30 tasks,
+three times each, 180 programs. [Every program, test and fix attempt](benchmark/results/2027-01-02-145340-test.json)
+is saved.
 
 | Version | Tasks solved | 95% interval | Wrong, but passed its own check | Cost per task | Time per task |
 |---|--:|--:|--:|--:|--:|
-| One prompt | | | | | |
-| One prompt + fixer | | | | | |
-| One prompt + fixer + tests | | | | | |
-| Five agents, fixer off | | | | | |
-| Five agents | | | | | |
-| Five agents + tests | | | | | |
+| One prompt | 56/90 (62%) | 44% to 77% | – | $0.00111 | 16.1 s |
+| One prompt + fixer | 57/90 (63%) | 46% to 78% | 30 | $0.00121 | 18.2 s |
+| **One prompt + fixer + tests** | **66/90 (73%)** | 56% to 86% | 17 | $0.00261 | 37.5 s |
+| Five agents, fixer off | 52/90 (58%) | 40% to 74% | – | $0.00212 | 26.2 s |
+| Five agents | 55/90 (61%) | 43% to 76% | 35 | $0.00225 | 28.5 s |
+| Five agents + tests | 67/90 (74%) | 57% to 87% | 18 | $0.00386 | 48.8 s |
 
-"Five agents" are the planner, researcher, architect, coder and fixer.
+"Five agents" are the planner, researcher, architect, coder and fixer. The intervals count 30 tasks, not 90
+programs, because three tries at one task are not three tasks.
+
+| What is new | Solve rate, in points | 95% interval |
+|---|--:|--:|
+| Test step, after one prompt + fixer | +10 | +4 to +16 |
+| Test step, after five agents | +13 | +7 to +22 |
+| Five agents instead of one prompt, both with fixer and tests | +1 | -12 to +13 |
+
+- **Five agents are not clearly better than one prompt.** They solved 67 programs instead of 66. By rule 4, one
+  prompt with fixer and tests is the default.
+- **The tests help.** They led to the repair of 9 of 30 wrong programs after one prompt and of 12 of 35 after five
+  agents, and none of the 112 correct programs got worse. They double the cost and the time.
+- **The fixer alone does little.** After its first round, every wrong program ran without an error, so there was
+  nothing left for it to see.
+- **The tester is often wrong, and that is fine.** 147 of its 971 tests expected a wrong answer. The fixer rejected
+  140 of these, and 11 correct ones too.
+
+### What still fails
+
+Of the 180 programs, 47 were wrong at the end, or never came:
+
+- **35 passed their own tests.** The same model writes the program and the tests, and both can have the same gap. In
+  `backup-rotate`, three of six programs print that they delete old backups and delete nothing. The tester only looks
+  at what a program prints.
+- **Clear sentences get overlooked.** In `page-template`, all six programs print `a,b` instead of `a, b`, although the
+  task says that this text keeps its spaces.
+- **Rules get made up.** One program in `family-tree` answers only questions that end with a question mark. The task
+  has none.
+- **One answer never ended**, as described in rule 5. That makes three programs that don't exist.
+
+**Two tasks can be read in two ways** (rule 3). In `config-layers`, "print only the first one" is about errors, and
+four of six programs also printed the settings before the error. In `patch-apply`, the description puts a colon
+after the name of a command, and two programs expected it in the file. Without both tasks, one prompt solved 63 of
+84 (75%) and five agents 65 of 84 (77%), which changes nothing above.
+
+By the tokens that OpenAI reported, the measurement cost $0.57. The endless answers come on top, because OpenAI
+reports nothing for an answer that doesn't arrive. It stopped twice and went on with what was missing: after
+130 programs because of the endless answer, and after 157 because another program had the results file open.
 
 ### Run it yourself
 

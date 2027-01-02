@@ -349,11 +349,11 @@ def report(data):
     lines += ["", f"Never solved by any version: {', '.join(never) or 'none'}."]
     gaps = [(name, difference(records, new, old)) for name, new, old in COMPARISONS]
     if any(gap for _, gap in gaps):
-        lines += ["", "| What is new | Difference in solve rate | 95% interval |", "|---|--:|--:|"]
+        lines += ["", "| What is new | Solve rate, in points | 95% interval |", "|---|--:|--:|"]
         for name, gap in gaps:
             if gap:
                 middle, low, high = (f"{round(100 * value):+d}" for value in gap)
-                lines.append(f"| {name} | {middle} points | {low} to {high} |")
+                lines.append(f"| {name} | {middle} | {low} to {high} |")
         lines.append("")
     for strategy, name in (("single", "One prompt + fixer"), ("agents", "Five agents")):
         repaired, wrong, broken, right = effect_of_tests(records, strategy)

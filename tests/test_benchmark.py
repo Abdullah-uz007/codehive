@@ -12,6 +12,16 @@ from benchmark import run as bench
 from tests.conftest import FakeLLM, project
 
 
+def test_the_readme_shows_the_saved_results():
+    root = Path(bench.HERE).parent
+    saved = root / "benchmark" / "results" / "2027-01-02-145340-test.json"
+    readme = (root / "README.md").read_text(encoding="utf-8").replace("**", "")
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    rows = [line for line in bench.report(data).splitlines() if line.startswith("| ")]
+    assert len(rows) == 2 + 6 + 3
+    assert [row for row in rows if row not in readme] == []
+
+
 def test_the_splits_have_the_promised_sizes_and_share_no_task():
     splits = {name: [t["id"] for t in bench.load_tasks(name)] for name in bench.SPLITS}
     assert {name: len(ids) for name, ids in splits.items()} == {
