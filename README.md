@@ -101,6 +101,15 @@ These rules were committed before the run:
 4. One prompt with fixer and tests becomes CodeHive's default, unless five agents are clearly better.
    That means the 95% interval of the difference is completely above zero.
 
+One case was missing, so a fifth rule was added after 130 of the 180 programs:
+
+5. If the model never finishes an answer, the program counts as not solved. This happened on
+   `tennis-score` with one prompt: while writing the example input for its program, the model got stuck
+   on one letter and repeated it until the time limit of two minutes, four times in a row, in both runs
+   so far. The benchmark took that for a connection problem and stopped. The third run isn't tried,
+   because each of these requests can cost up to 128,000 tokens. One extra request outside the
+   measurement showed the cause. CodeHive itself didn't change during the measurement.
+
 ### Results
 
 **Not measured yet.** This table will be filled from a saved run on the 30 held-out tasks.
@@ -128,8 +137,10 @@ python -m benchmark.run --split test --runs 3   # the final measurement
 
 Everything except `--verify` uses your OpenAI credit and stops at about $1 unless you change
 `--max-cost`. Each run saves its table, every generated program and every fix attempt in
-`benchmark/results/`. If a run is interrupted, `--resume FILE` measures only what is missing. With
-`--reuse FILE`, only the test step runs again, on the programs of a saved run. Runs with `--limit` or `--tasks` are marked as trials, and Git ignores them.
+`benchmark/results/`. If a run is interrupted, `--resume FILE` measures only what is missing, and
+`--give-up TASK:STRATEGY` counts programs that the model never finishes as not solved. With
+`--reuse FILE`, only the test step runs again, on the programs of a saved run. Runs with `--limit` or
+`--tasks` are marked as trials, and Git ignores them.
 
 ## Where it falls short
 
