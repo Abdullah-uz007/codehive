@@ -1,0 +1,482 @@
+# 30 held-out tasks. Run these only for the final measurement, and never change prompts because of
+# what you see here. The format is explained in dev.toml.
+
+[[task]]
+id = "slab-bill"
+prompt = """
+Usage: main.py UNITS. Calculate an electricity bill. The first 100 units cost Rs 10 each, the next 100
+cost Rs 15 each and every unit above 200 costs Rs 25. Tax is 10% of the energy charge. A fixed fee of
+Rs 50 is added to every bill, without tax. Print three lines with two decimals: "Energy: X",
+"Tax: X" and "Total: X". If UNITS is not a whole number of 0 or more, print "Invalid units" to
+standard error and exit with code 1.
+"""
+cases = [
+  { args = ["250"], stdout = "Energy: 3750.00\nTax: 375.00\nTotal: 4175.00" },
+  { args = ["100"], stdout = "Energy: 1000.00\nTax: 100.00\nTotal: 1150.00" },
+  { args = ["201"], stdout = "Energy: 2525.00\nTax: 252.50\nTotal: 2827.50" },
+  { args = ["0"], stdout = "Energy: 0.00\nTax: 0.00\nTotal: 50.00" },
+  { args = ["-5"], exit = 1 },
+]
+
+[[task]]
+id = "expenses"
+prompt = """
+An expense tracker that remembers its data between runs, in a file in the current folder.
+"main.py add AMOUNT CATEGORY" stores an expense and prints "Saved". AMOUNT must be a number above 0,
+otherwise print "Invalid amount" to standard error and exit with code 1. Categories ignore upper and
+lower case and are shown in lower case.
+"main.py report" prints one "CATEGORY: TOTAL" line per category with two decimals, highest total first
+and alphabetical when totals are equal, then "total: TOTAL". With no expenses it prints only
+"total: 0.00".
+"""
+cases = [
+  { steps = [
+    { args = ["report"], stdout = "total: 0.00" },
+    { args = ["add", "250", "Food"], stdout = "Saved" },
+    { args = ["add", "100.5", "travel"], stdout = "Saved" },
+    { args = ["add", "49.5", "FOOD"], stdout = "Saved" },
+    { args = ["report"], stdout = "food: 299.50\ntravel: 100.50\ntotal: 400.00" },
+  ] },
+  { steps = [
+    { args = ["add", "5", "zoo"], stdout = "Saved" },
+    { args = ["add", "5", "art"], stdout = "Saved" },
+    { args = ["add", "-3", "art"], exit = 1 },
+    { args = ["add", "abc", "art"], exit = 1 },
+    { args = ["report"], stdout = "art: 5.00\nzoo: 5.00\ntotal: 10.00" },
+  ] },
+]
+
+[[task]]
+id = "ini-get"
+prompt = """
+Usage: main.py FILE SECTION KEY. Read an INI file and print the value of the key. Lines starting with
+# or ; are comments. Section and key names ignore upper and lower case. Spaces around names and values
+don't count. Values can contain "=". If a key appears twice in a section, the last one wins. If the
+section is missing, print "No section: NAME" to standard error and exit with code 2. If only the key
+is missing, print "No key: NAME" to standard error and exit with code 3.
+"""
+cases = [
+  { files = { "a.ini" = "; note\n[Server]\nHost = example.org\nurl = a=b=c\nhost=two\n[db]\nname=x\n" }, args = ["a.ini", "server", "HOST"], stdout = "two" },
+  { files = { "a.ini" = "[s]\nurl = a=b=c\n" }, args = ["a.ini", "s", "url"], stdout = "a=b=c" },
+  { files = { "a.ini" = "[s]\n# k = 1\nj = 2\n" }, args = ["a.ini", "s", "k"], exit = 3 },
+  { files = { "a.ini" = "[s]\nj = 2\n" }, args = ["a.ini", "t", "j"], exit = 2 },
+]
+
+[[task]]
+id = "json-query"
+prompt = """
+Usage: main.py PATH. Read JSON from standard input and print the value at PATH. A path looks like
+"users[0].name" or "[1].id". Negative positions count from the end, so "[-1]" is the last item. Print
+strings as plain text without quotes, and everything else as compact JSON without spaces after commas
+or colons. If nothing is there, print "Not found" to standard error and exit with code 1.
+"""
+cases = [
+  { args = ["users[0].name"], stdin = '{"users": [{"name": "Ali Khan"}, {"name": "Sara"}]}', stdout = "Ali Khan" },
+  { args = ["[-1]"], stdin = '[1, {"a": [1, 2], "b": null}]', stdout = '{"a":[1,2],"b":null}' },
+  { args = ["a.b"], stdin = '{"a": {"b": false}}', stdout = "false" },
+  { args = ["a[5]"], stdin = '{"a": [1]}', exit = 1 },
+  { args = ["a.b.c"], stdin = '{"a": {"b": "text"}}', exit = 1 },
+]
+
+[[task]]
+id = "rpn"
+prompt = """
+Read one reverse Polish notation expression per line from standard input and print the result of each
+on its own line. Tokens are separated by spaces. Support + - * / and ^ (power) with decimal and
+negative numbers. Print whole results without a decimal point and others rounded to 4 decimals without
+trailing zeros. For a division by zero print "error: division by zero", and for any other bad
+expression print "error: invalid expression". Continue with the next line after an error. Skip blank
+lines.
+"""
+cases = [
+  { stdin = "3 4 + 2 *\n10 4 /\n2 10 ^\n", stdout = "14\n2.5\n1024" },
+  { stdin = "1 0 /\n1 +\n1 2\n\n-3 2 -\n", stdout = "error: division by zero\nerror: invalid expression\nerror: invalid expression\n-5" },
+  { stdin = "2 3 /\nfoo 1 +\n", stdout = "0.6667\nerror: invalid expression" },
+]
+
+[[task]]
+id = "infix"
+prompt = """
+Usage: main.py EXPRESSION. Evaluate an arithmetic expression with + - * /, parentheses, decimal numbers
+and unary minus, using the usual precedence. Print whole results without a decimal point and others
+rounded to 6 decimals without trailing zeros. Anything that isn't such an expression, including Python
+code, powers written as ** and division by zero, prints "error" and exits with code 1.
+"""
+cases = [
+  { args = ["2 + 3 * (4 - 1)"], stdout = "11" },
+  { args = ["-(2 - 5) / 2"], stdout = "1.5" },
+  { args = ["10 - 4 - 3"], stdout = "3" },
+  { args = ["2 ** 3"], stdout = "error", exit = 1 },
+  { args = ["__import__('os').getcwd()"], stdout = "error", exit = 1 },
+  { args = ["1 / (2 - 2)"], stdout = "error", exit = 1 },
+]
+
+[[task]]
+id = "justify"
+prompt = """
+Usage: main.py WIDTH. Read text from standard input, treat it as one paragraph of words, and print it
+fully justified to WIDTH characters. Put as many words as fit on each line. Spread extra spaces as
+evenly as possible between the words, giving the gaps on the left one more when they can't be equal.
+The last line, and a line with a single word, are left-aligned with single spaces. A word longer than
+WIDTH goes on a line of its own.
+"""
+cases = [
+  { args = ["16"], stdin = "This is an example of text justification.", stdout = "This    is    an\nexample  of text\njustification." },
+  { args = ["5"], stdin = "a\nb extraordinary c", stdout = "a   b\nextraordinary\nc" },
+  { args = ["10"], stdin = "one", stdout = "one" },
+]
+
+[[task]]
+id = "markdown-table"
+prompt = """
+Read CSV with a header row from standard input and print it as an aligned Markdown table. Every column
+is as wide as its longest cell, but at least 3 characters. Put one space on each side of a cell. A
+column is right-aligned when every data cell in it is a number, and its separator ends with a colon,
+like "---:" filling the same width as the cells. Other columns are left-aligned with a separator of
+dashes only. Escape a | inside a cell as \\|, and
+count the escaped text for the width.
+"""
+cases = [
+  { stdin = "name,qty\npen,5\nnotebook,120\n", stdout = "| name     | qty |\n| -------- | --: |\n| pen      |   5 |\n| notebook | 120 |" },
+  { stdin = "a,b\nx|y,1\n", stdout = "| a    |   b |\n| ---- | --: |\n| x\\|y |   1 |" },
+]
+
+[[task]]
+id = "log-summary"
+prompt = """
+Usage: main.py FILE. Each log line looks like "2025-03-01 14:05:09 ERROR disk full". Print the number of
+lines per level as "LEVEL: N", sorted by count from high to low and then alphabetically. Then print
+"busiest hour: HH" for the hour of the day with the most lines, choosing the earliest when tied. Then
+print "bad lines: N" for the non-empty lines that don't follow the format. If there are no good lines,
+print only the bad lines count.
+"""
+cases = [
+  { files = { "l.log" = "2025-03-01 14:05:09 ERROR disk full\n2025-03-01 14:06:00 INFO ok\n2025-03-02 09:00:00 INFO start\nhello\n\n" }, args = ["l.log"], stdout = "INFO: 2\nERROR: 1\nbusiest hour: 14\nbad lines: 1" },
+  { files = { "l.log" = "2025-03-01 10:00:00 WARN a\n2025-03-01 08:00:00 INFO b\n" }, args = ["l.log"], stdout = "INFO: 1\nWARN: 1\nbusiest hour: 08\nbad lines: 0" },
+  { files = { "l.log" = "oops\n" }, args = ["l.log"], stdout = "bad lines: 1" },
+]
+
+[[task]]
+id = "csv-join"
+prompt = """
+Usage: main.py LEFT.csv RIGHT.csv KEY. Join two CSV files with header rows on the KEY column and print the
+result as CSV: all columns of the left file, then the columns of the right file without KEY. Keep every
+left row, in order. When several right rows match, print one line for each, in the right file's order.
+When none match, leave the right columns empty.
+"""
+cases = [
+  { files = { "l.csv" = "id,name\n1,Ali\n2,Sara\n3,Omar\n", "r.csv" = "city,id\nLahore,2\nKarachi,1\nQuetta,2\n" }, args = ["l.csv", "r.csv", "id"], stdout = "id,name,city\n1,Ali,Karachi\n2,Sara,Lahore\n2,Sara,Quetta\n3,Omar," },
+  { files = { "l.csv" = "k,a\nx,\"1,5\"\n", "r.csv" = "k,b,c\nx,2,3\n" }, args = ["l.csv", "r.csv", "k"], stdout = "k,a,b,c\nx,\"1,5\",2,3" },
+]
+
+[[task]]
+id = "matrix"
+prompt = """
+Read two matrices of whole numbers from standard input, separated by a blank line. Each row is a line of
+numbers separated by spaces. Print their product in the same format. If the sizes don't fit, print
+"Cannot multiply RxC by RxC" with the sizes and exit with code 1. If the rows of a matrix have different
+lengths, print "Invalid matrix" and exit with code 2.
+"""
+cases = [
+  { stdin = "1 2\n3 4\n\n5 6\n7 8\n", stdout = "19 22\n43 50" },
+  { stdin = "1 2 3\n\n4\n5\n6\n", stdout = "32" },
+  { stdin = "1 2\n\n3 4\n", stdout = "Cannot multiply 1x2 by 1x2", exit = 1 },
+  { stdin = "1 2\n3\n\n1\n", stdout = "Invalid matrix", exit = 2 },
+]
+
+[[task]]
+id = "luhn"
+prompt = """
+Read one number per line from standard input and check it with the Luhn algorithm. Spaces and dashes
+inside a number are allowed and ignored. Print each number with only its digits, a space, and "valid" or
+"invalid". A line with any other character, or with fewer than two digits, prints "bad input" instead.
+Skip blank lines.
+"""
+cases = [
+  { stdin = "79927398713\n7992-7398 710\n\n", stdout = "79927398713 valid\n79927398710 invalid" },
+  { stdin = "0\n00\n12a4\n", stdout = "bad input\n00 valid\nbad input" },
+]
+
+[[task]]
+id = "run-length"
+prompt = """
+Usage: main.py encode or main.py decode. Read one line from standard input. Encoding replaces every run of
+the same character with its length and the character, like "aaab" to "3a1b". The text can contain digits
+and backslashes: write a backslash before each digit or backslash character, so "111" becomes "3\\1".
+Decoding does the reverse. If the text to decode is not valid, print "Invalid"
+to standard error and exit with code 1.
+"""
+cases = [
+  { args = ["encode"], stdin = "aaab c\n", stdout = "3a1b1 1c" },
+  { args = ["encode"], stdin = "111a\n", stdout = "3\\11a" },
+  { args = ["decode"], stdin = "12x3\\11 1y\n", stdout = "xxxxxxxxxxxx111 y" },
+  { args = ["decode"], stdin = "a3\n", exit = 1 },
+]
+
+[[task]]
+id = "inventory"
+prompt = """
+A stock list that remembers its data between runs, in a file in the current folder.
+"main.py in ITEM QTY" adds stock and prints "ITEM: TOTAL". "main.py out ITEM QTY" removes stock and prints
+"ITEM: TOTAL". If there isn't enough, change nothing, print "Only N of ITEM left" to standard error and
+exit with code 1 (N is 0 for an unknown item). QTY must be a whole number above 0, otherwise print
+"Invalid quantity" to standard error and exit with code 2. "main.py low LIMIT" prints "ITEM: TOTAL" for every
+item whose total is below LIMIT, sorted by name, including items that have run out.
+"""
+cases = [
+  { steps = [
+    { args = ["in", "pen", "10"], stdout = "pen: 10" },
+    { args = ["in", "cup", "3"], stdout = "cup: 3" },
+    { args = ["out", "pen", "10"], stdout = "pen: 0" },
+    { args = ["low", "5"], stdout = "cup: 3\npen: 0" },
+    { args = ["low", "3"], stdout = "pen: 0" },
+  ] },
+  { steps = [
+    { args = ["in", "pen", "2"], stdout = "pen: 2" },
+    { args = ["out", "pen", "3"], exit = 1 },
+    { args = ["out", "bag", "1"], exit = 1 },
+    { args = ["in", "pen", "0"], exit = 2 },
+    { args = ["in", "pen", "1"], stdout = "pen: 3" },
+    { args = ["low", "9"], stdout = "pen: 3" },
+  ] },
+]
+
+[[task]]
+id = "merge-intervals"
+prompt = """
+Read meetings from standard input, one "HH:MM-HH:MM" per line, in any order. Merge meetings that overlap or
+touch and print the merged times in order, one per line. Then print "free: N minutes" for the time
+between 09:00 and 17:00 not covered by any meeting. If a line is not valid or ends before or when it
+starts, print "Invalid: LINE" to standard error and exit with code 1 without other output.
+"""
+cases = [
+  { stdin = "13:00-14:00\n09:30-10:30\n10:30-11:00\n13:30-15:00\n", stdout = "09:30-11:00\n13:00-15:00\nfree: 270 minutes" },
+  { stdin = "08:00-09:30\n16:45-18:00\n", stdout = "08:00-09:30\n16:45-18:00\nfree: 435 minutes" },
+  { stdin = "10:00-09:00\n", exit = 1 },
+  { stdin = "", stdout = "free: 480 minutes" },
+]
+
+[[task]]
+id = "build-order"
+prompt = """
+Read dependencies from standard input. A line "a: b c" means a needs b and c first, and "d:" means d needs
+nothing. A name that only appears on the right also counts and needs nothing. Print all names in an order
+where everything comes after what it needs, one per line. Whenever several names are possible, print the
+alphabetically first one next. If there is no such order, print "cycle" and exit with code 1.
+"""
+cases = [
+  { stdin = "app: lib db\nlib: core\ndb: core\n", stdout = "core\ndb\nlib\napp" },
+  { stdin = "b:\na: z\nc:\n", stdout = "b\nc\nz\na" },
+  { stdin = "a: b\nb: a\nc:\n", stdout = "cycle", exit = 1 },
+]
+
+[[task]]
+id = "working-days"
+prompt = """
+Usage: main.py START N [HOLIDAYS_FILE]. Print the date that is N working days after START, as YYYY-MM-DD.
+Saturdays, Sundays and the dates in the holidays file (one YYYY-MM-DD per line, blank lines allowed) are
+not working days. START itself is not counted, and it may be a day off. N is 0 or more. When N is 0, print
+START if it is a working day, and otherwise the next working day.
+"""
+cases = [
+  { args = ["2025-01-03", "1"], stdout = "2025-01-06" },
+  { args = ["2025-01-04", "1"], stdout = "2025-01-06" },
+  { args = ["2025-01-04", "0"], stdout = "2025-01-06" },
+  { args = ["2025-01-03", "5", "h.txt"], files = { "h.txt" = "2025-01-07\n\n2025-01-11\n" }, stdout = "2025-01-13" },
+]
+
+[[task]]
+id = "word-frequency"
+prompt = """
+Usage: main.py N. Read text from standard input and print the N most common words as "WORD COUNT", one per
+line, highest count first and alphabetical when tied. Words are in lower case and made of letters, and may
+contain apostrophes between letters, as in "don't". Everything else separates words. Leave out the words
+a, an, and, the, of, to and in.
+"""
+cases = [
+  { args = ["3"], stdin = "The cat and the dog. Cat's cat! DOG, don't 'quote' dog-cat", stdout = "cat 3\ndog 3\ncat's 1" },
+  { args = ["5"], stdin = "the a of to", stdout = "" },
+  { args = ["2"], stdin = "b2b b", stdout = "b 3" },
+]
+
+[[task]]
+id = "number-words"
+prompt = """
+Usage: main.py N. Print a whole number from -999999 to 999999 in English words, like "forty-two",
+"one hundred five" and "minus twelve thousand three hundred forty". Don't use "and" or commas. If the
+argument is not a whole number in that range, print "Out of range" to standard error and exit with
+code 1.
+"""
+cases = [
+  { args = ["0"], stdout = "zero" },
+  { args = ["42"], stdout = "forty-two" },
+  { args = ["-12340"], stdout = "minus twelve thousand three hundred forty" },
+  { args = ["999015"], stdout = "nine hundred ninety-nine thousand fifteen" },
+  { args = ["1000000"], exit = 1 },
+]
+
+[[task]]
+id = "tic-tac-toe"
+prompt = """
+Read a tic-tac-toe board from standard input: three lines of three characters, each X, O or a dot for an
+empty square. X always starts. Print "X wins", "O wins", "draw", "X to move" or "O to move". If the board can't
+happen in a real game (wrong number of moves, two winners, or play continued after a win), print
+"impossible".
+"""
+cases = [
+  { stdin = "XXX\nOO.\n...\n", stdout = "X wins" },
+  { stdin = "XOX\nXOO\nOXX\n", stdout = "draw" },
+  { stdin = "X..\n.O.\n...\n", stdout = "X to move" },
+  { stdin = "XXX\nOOO\n...\n", stdout = "impossible" },
+  { stdin = "XXX\nOO.\nO..\n", stdout = "impossible" },
+  { stdin = "X..\n...\n...\n", stdout = "O to move" },
+]
+
+[[task]]
+id = "life"
+prompt = """
+Usage: main.py STEPS. Read a grid for Conway's Game of Life from standard input, with # for a live cell and
+a dot for a dead one. Cells outside the grid are always dead. Print the grid after STEPS generations. If the
+grid stops changing earlier, print it followed by a line "stable after N", where N is the first generation
+that looks the same as the one after it. N can be 0. Print that line only if N is less than STEPS.
+"""
+cases = [
+  { args = ["1"], stdin = ".....\n..#..\n..#..\n..#..\n.....\n", stdout = ".....\n.....\n.###.\n.....\n....." },
+  { args = ["5"], stdin = "##\n##\n", stdout = "##\n##\nstable after 0" },
+  { args = ["3"], stdin = "#..\n...\n...\n", stdout = "...\n...\n...\nstable after 1" },
+]
+
+[[task]]
+id = "ledger"
+prompt = """
+Read bank commands from standard input, one per line: "deposit NAME AMOUNT", "withdraw NAME AMOUNT" or
+"transfer FROM TO AMOUNT". Amounts are whole numbers above 0. Accounts start at 0 and are created by their
+first deposit or incoming transfer. A withdrawal or transfer that would make a balance negative, and any
+line that isn't a valid command, is rejected and changes nothing: print "line N rejected". At the end print
+"NAME BALANCE" for every account, sorted by name. Count lines from 1.
+"""
+cases = [
+  { stdin = "deposit ali 100\ntransfer ali sara 30\nwithdraw sara 50\nwithdraw ali 70\n", stdout = "line 3 rejected\nali 0\nsara 30" },
+  { stdin = "deposit ali -5\nfly ali 5\ntransfer bob ali 1\n", stdout = "line 1 rejected\nline 2 rejected\nline 3 rejected" },
+]
+
+[[task]]
+id = "duration"
+prompt = """
+Usage: main.py TEXT. If TEXT is a whole number of seconds (0 or more), print it as a duration like "1d 2h 3m 4s",
+leaving out the parts that are zero, and "0s" for 0. If TEXT is a duration in that style, print the number of
+seconds. Spaces between the parts are optional. The units must appear in the order d, h, m, s, at most once
+each. Anything else prints "Invalid" to standard error and exits with code 1.
+"""
+cases = [
+  { args = ["93784"], stdout = "1d 2h 3m 4s" },
+  { args = ["3600"], stdout = "1h" },
+  { args = ["0"], stdout = "0s" },
+  { args = ["1h30m"], stdout = "5400" },
+  { args = ["5m 1h"], exit = 1 },
+  { args = ["abc"], exit = 1 },
+]
+
+[[task]]
+id = "semver-sort"
+prompt = """
+Read one semantic version per line from standard input, like 1.4.0 or 2.0.0-beta.2, and print them from
+lowest to highest following the precedence rules of Semantic Versioning 2.0.0. There is no build metadata.
+Skip blank lines. Leave out lines that aren't valid versions and, after the list, print "skipped: N" if there
+were any.
+"""
+cases = [
+  { stdin = "1.10.0\n1.2.0\n1.2.0-rc.1\n", stdout = "1.2.0-rc.1\n1.2.0\n1.10.0" },
+  { stdin = "1.0.0-beta.11\n1.0.0-beta.2\n1.0.0-alpha.beta\n1.0.0-alpha.1\n1.0.0-alpha\n", stdout = "1.0.0-alpha\n1.0.0-alpha.1\n1.0.0-alpha.beta\n1.0.0-beta.2\n1.0.0-beta.11" },
+  { stdin = "1.0\n01.0.0\n\n1.0.0\n", stdout = "1.0.0\nskipped: 2" },
+]
+
+[[task]]
+id = "cidr"
+prompt = """
+Usage: main.py CIDR [ADDRESS]. CIDR is an IPv4 network such as 192.168.1.77/26. The address part can be any
+address in the network. Without ADDRESS, print four lines: "network: A", "broadcast: A", "mask: A" and
+"addresses: N", where N counts every address, including network and broadcast. With ADDRESS, print "yes" if
+it is in the network and "no" otherwise. If an argument is not valid, print "Invalid" to standard error and
+exit with code 1.
+"""
+cases = [
+  { args = ["192.168.1.77/26"], stdout = "network: 192.168.1.64\nbroadcast: 192.168.1.127\nmask: 255.255.255.192\naddresses: 64" },
+  { args = ["10.0.0.0/8", "10.200.3.4"], stdout = "yes" },
+  { args = ["10.1.0.0/16", "10.2.0.1"], stdout = "no" },
+  { args = ["10.0.0.0/33"], exit = 1 },
+]
+
+[[task]]
+id = "template"
+prompt = """
+Usage: main.py TEMPLATE VALUES.json. Print the template file with every {{name}} replaced by its value from the
+JSON object. Spaces inside the braces are allowed. {{name|text}} uses "text" when the name is missing.
+{{name|upper}} is not special: "upper" is the default text. A missing name without a default prints
+"Missing: NAME" to standard error for each different missing name, in order of appearance, and exits with
+code 1 without printing the template. Print numbers as they are in the JSON. Leave braces inside an inserted
+value alone.
+"""
+cases = [
+  { files = { "t.txt" = "Hi {{ name }}, you owe {{due}}. {{note|Thanks}}", "v.json" = '{"name": "Ali", "due": 12.5}' }, args = ["t.txt", "v.json"], stdout = "Hi Ali, you owe 12.5. Thanks" },
+  { files = { "t.txt" = "{{a|x y}}{{a}}", "v.json" = '{"a": "{{b}}"}' }, args = ["t.txt", "v.json"], stdout = "{{b}}{{b}}" },
+  { files = { "t.txt" = "{{a}} {{b}}", "v.json" = '{"b": 1}' }, args = ["t.txt", "v.json"], exit = 1 },
+]
+
+[[task]]
+id = "config-diff"
+prompt = """
+Usage: main.py OLD NEW. Both files have KEY=VALUE lines. Blank lines and lines starting with # are ignored.
+Compare them and print one line per difference, sorted by key: "+ KEY=VALUE" for an added key, "- KEY=VALUE"
+for a removed key and "~ KEY: OLD -> NEW" for a changed value. Exit with code 1 if there are differences.
+Without differences print "same" and exit with code 0.
+"""
+cases = [
+  { files = { "a" = "HOST=x\nPORT=80\n# c\nOLD=1\n", "b" = "PORT=81\nHOST=x\nNEW=a=b\n" }, args = ["a", "b"], stdout = "+ NEW=a=b\n- OLD=1\n~ PORT: 80 -> 81", exit = 1 },
+  { files = { "a" = "A=1\n\nB=2\n", "b" = "B=2\n# note\nA=1" }, args = ["a", "b"], stdout = "same" },
+]
+
+[[task]]
+id = "quiz"
+prompt = """
+Usage: main.py QUIZ.json. The file holds a list of objects with "question" and "answer". Print each question on
+its own line and read the answer from standard input. Compare answers ignoring upper and lower case and outer
+spaces. Print "Correct" or "Wrong: ANSWER" with the right answer after each one. At the end print
+"Score: N/TOTAL (P%)" with the percentage rounded down. If the input ends early, count the remaining
+questions as wrong without asking them.
+"""
+cases = [
+  { files = { "q.json" = '[{"question": "2+2?", "answer": "4"}, {"question": "Capital of Pakistan?", "answer": "Islamabad"}, {"question": "Sky?", "answer": "Blue"}]' }, args = ["q.json"], stdin = "4\n ISLAMABAD \nred\n", stdout = "2+2?\nCorrect\nCapital of Pakistan?\nCorrect\nSky?\nWrong: Blue\nScore: 2/3 (66%)" },
+]
+
+[[task]]
+id = "statistics"
+prompt = """
+Read numbers from standard input, separated by any whitespace. Print five lines: "count: N", "mean: X",
+"median: X", "mode: X" and "stdev: X". The mode is the most common number, and the smallest one when tied.
+The standard deviation is the sample standard deviation, or 0 for a single number. Round to 3 decimals and
+leave out trailing zeros and a trailing decimal point. If there are no numbers, or something isn't a
+number, print "Invalid input" to standard error and exit with code 1.
+"""
+cases = [
+  { stdin = "2 4 4 4 5 5 7 9\n", stdout = "count: 8\nmean: 5\nmedian: 4.5\nmode: 4\nstdev: 2.138" },
+  { stdin = "3\n1\n2.5", stdout = "count: 3\nmean: 2.167\nmedian: 2.5\nmode: 1\nstdev: 1.041" },
+  { stdin = "7", stdout = "count: 1\nmean: 7\nmedian: 7\nmode: 7\nstdev: 0" },
+  { stdin = "1 x", exit = 1 },
+]
+
+[[task]]
+id = "page-ranges"
+prompt = """
+Usage: main.py expand TEXT or main.py compress TEXT. "expand" turns page ranges like "1-3,7,5-6" into the sorted list of
+distinct pages "1,2,3,5,6,7". "compress" turns a list of pages, in any order and with repeats, into the shortest
+ranges, writing two neighbouring pages as a list, like "1,2", and three or more as a range, like "1-3". Spaces
+around numbers, commas and dashes are allowed in the input. Pages are 1 or higher. If the text isn't valid, or a
+range runs backwards, print "Invalid" to standard error and exit with code 1.
+"""
+cases = [
+  { args = ["expand", "1-3, 7,5 - 6,2"], stdout = "1,2,3,5,6,7" },
+  { args = ["compress", "7,1,2,3,10,11,3"], stdout = "1-3,7,10,11" },
+  { args = ["expand", "5-3"], exit = 1 },
+  { args = ["compress", "0,1"], exit = 1 },
+]

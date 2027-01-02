@@ -1,431 +1,409 @@
+"""Plans, writes, checks and repairs a generated project."""
+import json
+import re
+import shutil
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
+
 from agents.architect_agent import run_architect
 from agents.code_agent import run_code_agent
 from agents.fix_agent import run_fix_agent
+from agents.llm import LLM, AgentError
 from agents.planner_agent import run_planner
 from agents.research_agent import run_research
+from agents.tester_agent import run_tester
+from orchestration.sandbox import DockerSandbox, SandboxUnavailable, allowed_packages
 
-import json
-import os
-from pathlib import Path
-import re
-import shutil
-import subprocess
-import sys
-import time
+DEFAULT_TYPE = "General Python Project"
 
-
-PROJECT_TYPES = [
-    "Flask API",
-    "Streamlit App",
-    "CLI Tool",
-    "Machine Learning Script",
-    "General Python Project",
-]
+# project type -> (entry file, how the sandbox checks it)
+PROJECTS = {
+    "Flask API": ("app.py", "flask"),
+    "Streamlit App": ("app.py", "streamlit"),
+    "CLI Tool": ("main.py", "script"),
+    "Machine Learning Script": ("main.py", "script"),
+    DEFAULT_TYPE: ("main.py", "script"),
+}
+PROJECT_TYPES = list(PROJECTS)
+# Only these print answers that can be known before the program exists.
+TESTED_TYPES = ("CLI Tool", DEFAULT_TYPE)
+STRATEGIES = ("agents", "single")
+MAX_FIXES = 3
+MAX_TESTS = 8
 
 
 class CodeHiveController:
-    def __init__(self, project_root=None):
-        self.project_root = Path(project_root or os.getcwd()).resolve()
+    def __init__(self, project_root=None, llm=None, sandbox=None, verbose=True):
+        self.project_root = Path(project_root or Path.cwd()).resolve()
         self.projects_root = self.project_root / "generated_projects"
         self.latest_dir = self.project_root / "generated_code"
-        self.generated_dir = self.latest_dir
-        self.process = None
-        self.last_result = None
-        self.last_execution_result = None
-        self.last_install_result = None
+        self.llm = llm or LLM()
+        self.sandbox = sandbox or DockerSandbox()
+        self.packages = allowed_packages()
+        self.verbose = verbose
 
     def log(self, msg):
-        print(f"\n[CodeHive] {msg}")
+        if self.verbose:
+            print(f"[CodeHive] {msg}")
 
     # ---------------- MAIN RUN ----------------
 
-    def run(self, user_input: str, project_type: str = "General Python Project"):
-        if project_type not in PROJECT_TYPES:
-            project_type = "General Python Project"
+    def run(self, request, project_type=DEFAULT_TYPE, strategy="agents"):
+        """Generate, check, test and repair a project, then copy it to generated_code/."""
+        result = self.generate(request, project_type, strategy)
+        self.check_and_fix(result)
+        self.test_and_fix(result)
+        self._sync_latest_project(result["project_dir"])
+        result["usage"] = self.llm.usage()
+        return result
 
-        self._header(user_input, project_type)
-        self.generated_dir = self._create_project_dir(project_type)
+    def generate(self, request, project_type=DEFAULT_TYPE, strategy="agents"):
+        """Write a first version. "single" skips the planning agents and asks the coder directly."""
+        if project_type not in PROJECTS:
+            project_type = DEFAULT_TYPE
+        if strategy not in STRATEGIES:
+            raise ValueError(f"Unknown strategy: {strategy}")
+        entry, _ = PROJECTS[project_type]
+        plan = research = architecture = design = None
 
-        run_result = {
-            "request": user_input,
+        if strategy == "agents":
+            self.log("Planner agent running")
+            plan = run_planner(self.llm, request, project_type)
+            self.log("Research agent running")
+            research = run_research(self.llm, request, plan, project_type, self.packages)
+            self.log("Architect agent running")
+            architecture = run_architect(self.llm, request, plan, research, project_type, entry)
+            design = {"plan": plan, "research": research, "architecture": architecture}
+
+        self.log("Code agent running")
+        code = run_code_agent(self.llm, request, design, project_type, entry, self.packages)
+        code = merge_code({"files": []}, code)
+        if not code["files"]:
+            raise AgentError("The coder returned no files.")
+
+        project_dir = self._create_project_dir(project_type)
+        write_files(project_dir, code)
+        return {
+            "request": request,
             "project_type": project_type,
-            "project_dir": str(self.generated_dir),
-            "plan": None,
-            "research": None,
-            "architecture": None,
-            "code": None,
-            "install": None,
+            "strategy": strategy,
+            "project_dir": str(project_dir),
+            "plan": plan,
+            "research": research,
+            "architecture": architecture,
+            "code": code,
             "execution": None,
             "fix_attempts": [],
+            "tests": [],
         }
 
-        plan = self.planner_step(user_input, project_type)
-        run_result["plan"] = plan
+    # ---------------- CHECK AND FIX ----------------
 
-        research = self.research_step(plan, project_type)
-        run_result["research"] = research
-
-        architecture = self.architect_step(plan, research, project_type)
-        run_result["architecture"] = architecture
-
-        code = self.code_step(architecture, project_type)
-        run_result["code"] = code
-        self._sync_latest_project()
-
-        install_result = self.install_dependencies()
-        run_result["install"] = install_result
-        self.last_install_result = install_result
-
-        if install_result.get("status") == "error":
-            execution_result = install_result
-        else:
-            execution_result = self.execute_step(code)
-            code, execution_result, fix_attempts = self.qa_loop(code, execution_result, project_type)
-            run_result["code"] = code
-            run_result["fix_attempts"] = fix_attempts
-            self._sync_latest_project()
-
-        run_result["execution"] = execution_result
-        self.last_execution_result = execution_result
-        self.last_result = run_result
-
-        self.pretty_print(run_result)
-
-        print("\nFINAL OUTPUT READY\n")
-        return run_result
-
-    # ---------------- UI ----------------
-
-    def _header(self, user_input, project_type):
-        print("\n" + "=" * 60)
-        print("CODEHIVE PIPELINE STARTED")
-        print("=" * 60)
-        print(f"\nPROJECT TYPE: {project_type}")
-        print(f"USER INPUT: {user_input}\n")
-
-    # ---------------- AGENTS ----------------
-
-    def planner_step(self, user_input, project_type):
-        self.log("Planner Agent Running")
-        return run_planner(user_input, project_type)
-
-    def research_step(self, plan, project_type):
-        self.log("Research Agent Running")
-        return run_research(plan, project_type)
-
-    def architect_step(self, plan, research, project_type):
-        self.log("Architect Agent Running")
-        result = run_architect(plan, research, project_type)
-
+    def check(self, result):
+        """Run the project once in the sandbox. Status: passed, failed or unchecked."""
+        entry, mode = PROJECTS[result["project_type"]]
+        names = {f["name"] for f in result["code"]["files"]}
+        if entry not in names:
+            return {"status": "failed", "error": f"The entry file {entry} is missing."}
         try:
-            text = result["architecture"]["files"][0]
-            if isinstance(text, str):
-                cleaned = re.sub(r"```json|```", "", text).strip()
-                return json.loads(cleaned)
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-            pass
+            self.sandbox.check()
+            step = self.sandbox.run(
+                result["project_dir"], entry, [{"steps": [result["code"]["example_run"]]}], mode
+            )[0][0]
+        except SandboxUnavailable as exc:
+            return {"status": "unchecked", "error": f"The project was not run. {exc}"}
 
+        error = explain_failure(step, mode, self.sandbox.timeout, self.packages)
+        outcome = {"status": "failed" if error else "passed", "stdout": step["stdout"]}
+        if error:
+            outcome["error"] = error
+        return outcome
+
+    def check_and_fix(self, result):
+        """Check the project and let the fixer repair it, up to MAX_FIXES times."""
+        self.log("Checking the project in the sandbox")
+        result["execution"] = self.check(result)
+
+        while result["execution"]["status"] == "failed" and len(result["fix_attempts"]) < MAX_FIXES:
+            error = result["execution"]["error"]
+            attempt = {"number": len(result["fix_attempts"]) + 1, "input_error": error}
+            result["fix_attempts"].append(attempt)
+            self.log(f"Check failed, fix {attempt['number']}/{MAX_FIXES}: {error[-200:]}")
+            entry, _ = PROJECTS[result["project_type"]]
+            try:
+                changes = run_fix_agent(
+                    self.llm, result["request"], result["code"], error,
+                    result["project_type"], entry, self.packages,
+                )
+                fixed = merge_code(result["code"], changes)
+            except (AgentError, ValueError) as exc:
+                attempt.update(status="fixer error", error=str(exc))
+                continue
+            if fixed == result["code"]:
+                attempt.update(status="no change", error="The fixer changed nothing.")
+                break
+            result["code"] = fixed
+            write_files(result["project_dir"], fixed)
+            result["execution"] = self.check(result)
+            attempt["status"] = result["execution"]["status"]
         return result
 
-    def code_step(self, architecture, project_type):
-        self.log("Code Agent Running")
-        result = run_code_agent(architecture, project_type)
-        self._validate_code_result(result)
-        self._write_files(result)
+    # ---------------- TEST AND FIX ----------------
+
+    def test_and_fix(self, result):
+        """Test a program that runs, and let the fixer correct wrong answers.
+
+        The tests come from the request alone: the tester never sees the program. They can be
+        wrong, so the fixer may reject a test, and a change only stays when it makes more of the
+        other tests pass.
+        """
+        if result["project_type"] not in TESTED_TYPES or result["execution"]["status"] != "passed":
+            return result
+        entry, _ = PROJECTS[result["project_type"]]
+        self.log("Tester agent running")
+        try:
+            answer = run_tester(self.llm, result["request"], MAX_TESTS)
+            result["tests"] = clean_tests(answer, entry)
+        except AgentError as exc:
+            self.log(f"Continuing without tests: {exc}")
+        if result["tests"]:
+            try:
+                self._fix_wrong_answers(result, entry)
+            except SandboxUnavailable as exc:
+                error = f"The tests were not run. {exc}"
+                result["execution"] = {"status": "unchecked", "error": error}
         return result
 
-    # ---------------- PROJECT WORKSPACES ----------------
-
-    def _create_project_dir(self, project_type):
-        self.projects_root.mkdir(exist_ok=True)
-        slug = self._slugify(project_type)
-        timestamp = time.strftime("%Y%m%d_%H%M%S")
-        base = self.projects_root / f"{timestamp}_{slug}"
-        project_dir = base
-        counter = 2
-        while project_dir.exists():
-            project_dir = Path(f"{base}_{counter}")
-            counter += 1
-        project_dir.mkdir(parents=True)
-        return project_dir.resolve()
-
-    def _sync_latest_project(self):
-        if self.latest_dir.exists():
-            shutil.rmtree(self.latest_dir)
-        shutil.copytree(
-            self.generated_dir,
-            self.latest_dir,
-            ignore=shutil.ignore_patterns(".venv", "__pycache__", "*.pyc"),
-        )
-
-    def _slugify(self, value):
-        slug = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
-        return slug or "project"
-
-    # ---------------- EXECUTION ----------------
-
-    def execute_step(self, code):
-        self.log("Execution Engine Running")
-
-        try:
-            entry = self._find_entry_file(code)
-            if entry is None:
-                return {
-                    "status": "skipped",
-                    "reason": "No runnable entry file found. Expected app.py, main.py, or cli.py.",
-                }
-
-            self.stop_process()
-
-            python_exe = self._project_python()
-            env = os.environ.copy()
-            env.setdefault("PYTHONUNBUFFERED", "1")
-
-            self.process = subprocess.Popen(
-                [str(python_exe), str(entry)],
-                cwd=str(self.generated_dir),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-            )
-
-            time.sleep(1.5)
-
-            if self.process.poll() is not None:
-                stdout, stderr = self.process.communicate(timeout=5)
-                return {
-                    "status": "error",
-                    "entry": entry.name,
-                    "stdout": stdout.strip(),
-                    "error": stderr.strip() or "Process exited without stderr.",
-                }
-
-            return {"status": "running", "entry": entry.name, "pid": self.process.pid}
-
-        except Exception as e:
-            return {"status": "error", "error": str(e)}
-
-    def _find_entry_file(self, code):
-        names = []
-        for file in code.get("files", []):
-            if isinstance(file, dict) and file.get("name"):
-                names.append(Path(file["name"]).as_posix())
-
-        for entry_name in ("app.py", "main.py", "cli.py"):
-            if entry_name in names:
-                entry = self.generated_dir / entry_name
-                if entry.exists():
-                    return entry
-
-        return None
-
-    def _project_python(self):
-        candidate = self._project_venv_python()
-        return candidate if candidate.exists() else Path(sys.executable)
-
-    def _project_venv_python(self):
-        venv_dir = self.generated_dir / ".venv"
-        if os.name == "nt":
-            return venv_dir / "Scripts" / "python.exe"
-        return venv_dir / "bin" / "python"
-
-    def stop_process(self):
-        if not self.process:
-            return
-
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=5)
-
-        self.process = None
-
-    # ---------------- QA LOOP ----------------
-
-    def qa_loop(self, code, execution_result, project_type):
-        self.log("QA Agent Running")
-
-        retries = 0
-        max_retries = 3
-        fix_attempts = []
-
-        while execution_result.get("status") == "error" and retries < max_retries:
-            attempt = {
-                "number": retries + 1,
-                "input_error": execution_result.get("error", ""),
-                "status": "started",
-            }
-            fix_attempts.append(attempt)
-
-            self.log(f"Error Detected. Attempting Fix {retries + 1}/{max_retries}...")
-            self.log(f"Traceback: {execution_result.get('error', '')[:200]}...")
-
-            try:
-                fixed = run_fix_agent(code, execution_result.get("error", ""), project_type)
-                self._validate_code_result(fixed)
-            except Exception as exc:
-                attempt["status"] = "failed"
-                attempt["error"] = str(exc)
-                self.log(f"Fix Agent failed: {exc}")
+    def _fix_wrong_answers(self, result, entry):
+        tests = result["tests"]
+        example, outputs = self._run_tests(result["code"], tests, entry)
+        while True:
+            for test, steps in zip(tests, outputs, strict=True):
+                test["passed"] = passes(test, steps)
+            failing = still_failing(tests)
+            if not failing or len(result["fix_attempts"]) >= MAX_FIXES:
                 break
 
-            self._write_files(fixed)
-            code = fixed
-            execution_result = self.execute_step(code)
-            attempt["status"] = execution_result.get("status", "unknown")
-            attempt["execution"] = execution_result
-            retries += 1
-
-        return code, execution_result, fix_attempts
-
-    # ---------------- FILE WRITER ----------------
-
-    def _validate_code_result(self, code):
-        if not isinstance(code, dict):
-            raise ValueError("Code agent response must be a dictionary.")
-
-        files = code.get("files")
-        if not isinstance(files, list) or not files:
-            raise ValueError("Code agent response must include a non-empty files list.")
-
-        for file in files:
-            if not isinstance(file, dict):
-                raise ValueError("Each generated file entry must be a dictionary.")
-            if not isinstance(file.get("name"), str) or not file["name"].strip():
-                raise ValueError("Each generated file needs a non-empty name.")
-            if not isinstance(file.get("code"), str):
-                raise ValueError(f"Generated file {file.get('name')} needs string code.")
-            self._safe_generated_path(file["name"])
-
-    def _safe_generated_path(self, filename):
-        candidate = Path(filename)
-        if candidate.is_absolute():
-            raise ValueError(f"Absolute generated paths are not allowed: {filename}")
-        if any(part in {"", ".", ".."} for part in candidate.parts):
-            raise ValueError(f"Unsafe generated path is not allowed: {filename}")
-
-        target = (self.generated_dir / candidate).resolve()
-        try:
-            target.relative_to(self.generated_dir.resolve())
-        except ValueError as exc:
-            raise ValueError(f"Generated path escapes project directory: {filename}") from exc
-
-        return target
-
-    def _write_files(self, code):
-        self.generated_dir.mkdir(exist_ok=True)
-
-        for file in code["files"]:
-            path = self._safe_generated_path(file["name"])
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(file["code"], encoding="utf-8")
-
-    # ---------------- DEPENDENCIES ----------------
-
-    def install_dependencies(self):
-        req_path = self.generated_dir / "requirements.txt"
-
-        if not req_path.exists():
-            return {"status": "skipped", "reason": "No generated requirements.txt found."}
-
-        clean = self._read_requirements(req_path)
-        if not clean:
-            return {"status": "skipped", "reason": "Generated requirements.txt was empty."}
-
-        if os.getenv("CODEHIVE_AUTO_INSTALL", "0") != "1":
-            self.log("Dependency install skipped. Set CODEHIVE_AUTO_INSTALL=1 to enable it.")
-            return {
-                "status": "skipped",
-                "reason": "Automatic dependency installation is disabled.",
-                "dependencies": clean,
-            }
-
-        venv_result = self._ensure_project_venv()
-        if venv_result.get("status") == "error":
-            return venv_result
-
-        python_exe = self._project_python()
-        self.log("Installing dependencies into the generated project's virtual environment...")
-        result = subprocess.run(
-            [str(python_exe), "-m", "pip", "install", *clean],
-            cwd=str(self.generated_dir),
-            capture_output=True,
-            text=True,
-        )
-
-        if result.returncode != 0:
-            return {
-                "status": "error",
-                "error": result.stderr.strip() or result.stdout.strip() or "pip install failed.",
-                "dependencies": clean,
-                "venv": str(self.generated_dir / ".venv"),
-            }
-
-        return {
-            "status": "installed",
-            "dependencies": clean,
-            "venv": str(self.generated_dir / ".venv"),
-        }
-
-    def _read_requirements(self, req_path):
-        clean = []
-        for dep in req_path.read_text(encoding="utf-8").splitlines():
-            dep = dep.strip()
-            if not dep or dep.startswith("#"):
+            error = "\n\n".join(explain_wrong_answer(n + 1, tests[n], outputs[n]) for n in failing)
+            attempt = {"number": len(result["fix_attempts"]) + 1, "input_error": error}
+            result["fix_attempts"].append(attempt)
+            self.log(f"{len(failing)} of {len(tests)} tests fail, fix {attempt['number']}/{MAX_FIXES}")
+            try:
+                changes = run_fix_agent(
+                    self.llm, result["request"], result["code"], error,
+                    result["project_type"], entry, self.packages, wrong_answers=True,
+                )
+                fixed = merge_code(result["code"], changes)
+            except (AgentError, ValueError) as exc:
+                attempt.update(status="fixer error", error=str(exc))
                 continue
-            if dep.lower() == "flask":
-                clean.append("Flask==2.3.3")
-            else:
-                clean.append(dep)
-        return clean
 
-    def _ensure_project_venv(self):
-        venv_dir = self.generated_dir / ".venv"
-        if self._project_venv_python().exists():
-            return {"status": "exists", "venv": str(venv_dir)}
+            rejected = rejected_tests(changes, failing)
+            for n, reason in rejected.items():
+                tests[n]["rejected"] = reason
+            attempt["rejected_tests"] = [n + 1 for n in rejected]
+            if fixed == result["code"]:
+                attempt["status"] = "tests rejected" if rejected else "no change"
+                if rejected:
+                    continue
+                break
 
-        result = subprocess.run(
-            [sys.executable, "-m", "venv", str(venv_dir)],
-            cwd=str(self.generated_dir),
-            capture_output=True,
-            text=True,
-        )
+            new_example, new_outputs = self._run_tests(fixed, tests, entry)
+            open_tests = [n for n, t in enumerate(tests) if not t["rejected"]]
+            before = sum(tests[n]["passed"] for n in open_tests)
+            after = sum(passes(tests[n], new_outputs[n]) for n in open_tests)
+            attempt["tests_passed"] = {"before": before, "after": after, "of": len(open_tests)}
+            if new_example["exit_code"] != 0 or after <= before:
+                attempt.update(status="undone", error="The change didn't make more tests pass.")
+                break
+            result["code"], example, outputs = fixed, new_example, new_outputs
+            write_files(result["project_dir"], fixed)
+            attempt["status"] = "passed" if after == len(open_tests) else "failed"
 
-        if result.returncode != 0:
-            return {
-                "status": "error",
-                "error": result.stderr.strip() or result.stdout.strip() or "venv creation failed.",
-            }
+        result["execution"] = {"status": "passed", "stdout": example["stdout"]}
+        failing = still_failing(tests)
+        if failing:
+            details = "\n\n".join(
+                explain_wrong_answer(n + 1, tests[n], outputs[n]) for n in failing
+            )
+            result["execution"].update(
+                status="failed", error=f"{len(failing)} of {len(tests)} tests fail.\n\n{details}"
+            )
 
-        return {"status": "created", "venv": str(venv_dir)}
+    def _run_tests(self, code, tests, entry):
+        """Run the example and every test. Returns the example's result and each test's steps."""
+        cases = [[code["example_run"]], *(test["steps"] for test in tests)]
+        # The container doesn't get to see the expected answers.
+        cases = [
+            {"steps": [{k: s[k] for k in ("files", "args", "stdin") if k in s} for s in steps]}
+            for steps in cases
+        ]
+        with tempfile.TemporaryDirectory() as folder:  # the project only changes if a fix is kept
+            write_files(folder, code)
+            (example,), *outputs = self.sandbox.run(folder, entry, cases)
+        return example, outputs
 
-    # ---------------- OUTPUT ----------------
+    # ---------------- PROJECT FOLDERS ----------------
 
-    def pretty_print(self, run_result):
-        print("\n" + "=" * 60)
-        print("FINAL SUMMARY")
-        print("=" * 60)
+    def _create_project_dir(self, project_type):
+        slug = re.sub(r"[^a-z0-9]+", "_", project_type.lower()).strip("_")
+        base = f"{time.strftime('%Y%m%d_%H%M%S')}_{slug}"
+        self.projects_root.mkdir(parents=True, exist_ok=True)
+        counter = 1
+        while True:
+            folder = self.projects_root / (base if counter == 1 else f"{base}_{counter}")
+            try:
+                folder.mkdir()
+                return folder
+            except FileExistsError:
+                counter += 1
 
-        print(f"\nPROJECT TYPE: {run_result['project_type']}")
-        print(f"PROJECT DIR: {run_result['project_dir']}")
+    def _sync_latest_project(self, project_dir):
+        if self.latest_dir.exists():
+            shutil.rmtree(self.latest_dir)
+        shutil.copytree(project_dir, self.latest_dir)
 
-        print("\nPLAN:")
-        for i, step in enumerate(run_result["plan"].get("steps", []), 1):
-            print(f"{i}. {step}")
 
-        print("\nFILES GENERATED:")
-        for f in run_result["code"].get("files", []):
-            print(f"  - {f['name']}")
+# ---------------- HELPERS ----------------
 
-        install_result = run_result["install"] or {}
-        execution_result = run_result["execution"] or {}
-        print(f"\nDEPENDENCIES: {install_result.get('status', 'unknown').upper()}")
-        print(f"FINAL STATUS: {execution_result.get('status', 'unknown').upper()}")
-        if execution_result.get("pid"):
-            print(f"PID: {execution_result['pid']}")
 
-        print("=" * 60)
+def explain_failure(step, mode, timeout, packages):
+    """Say what went wrong in words the fixer can use, or return None if nothing did."""
+    output = f"\nOutput:\n{step['stdout'][-3000:]}\nErrors:\n{step['stderr'][-6000:]}"
+    if step["timed_out"]:
+        waiting = "did not answer on port 5000" if mode == "flask" else "did not finish"
+        return f"The program {waiting} within {timeout} seconds.{output}"
+    if mode == "flask":
+        status = step.get("http_status")
+        if status is None:
+            return f"The server stopped before answering a request (exit code {step['exit_code']}).{output}"
+        return f"The server answered with HTTP status {status}.{output}" if status >= 500 else None
+    if step["exit_code"] == 0:
+        return None
+    if "ModuleNotFoundError" in step["stderr"]:
+        output += f"\nOnly these third-party packages are available: {', '.join(packages)}"
+    if step["exit_code"] in (-9, 137):
+        output += "\nThe program was killed, probably for using more than 512 MB of memory."
+    return f"The program ended with exit code {step['exit_code']}.{output}"
+
+
+def same_text(a, b):
+    """Compare two outputs, ignoring spaces at line ends and blank lines at the end."""
+
+    def clean(text):
+        return "\n".join(line.rstrip() for line in text.splitlines()).rstrip("\n")
+
+    return clean(a) == clean(b)
+
+
+def passes(test, outputs):
+    return all(
+        got["exit_code"] == step["exit_code"] and same_text(step["stdout"], got["stdout"])
+        for step, got in zip(test["steps"], outputs, strict=True)
+    )
+
+
+def still_failing(tests):
+    return [n for n, test in enumerate(tests) if not test["passed"] and not test["rejected"]]
+
+
+def explain_wrong_answer(number, test, outputs):
+    """Show a failed test up to its first wrong step, with the expected and the real output."""
+    lines = [f"Test {number}: {test['name']}"]
+    for n, (step, got) in enumerate(zip(test["steps"], outputs, strict=True), 1):
+        wrong = not passes({"steps": [step]}, [got])
+        lines.append(f"Step {n}: arguments {json.dumps(step['args'])}")
+        lines += [f"File {name}:\n{text}" for name, text in step["files"].items()]
+        if step["stdin"]:
+            lines.append(f"Standard input:\n{step['stdin']}")
+        lines.append(f"The test expects exit code {step['exit_code']} and this output:\n{step['stdout']}")
+        if wrong:
+            code = "no exit code, it was stopped" if got["timed_out"] else f"exit code {got['exit_code']}"
+            lines.append(f"The program gave {code} and this output:\n{got['stdout'][-3000:]}")
+            if got["stderr"]:
+                lines.append(f"Standard error:\n{got['stderr'][-2000:]}")
+            break
+        lines.append("The program gave the same.")
+    return "\n".join(lines)
+
+
+def clean_tests(answer, entry):
+    """Keep the usable tests of the tester's answer, in the format the sandbox needs."""
+    tests = answer.get("tests")
+    if not isinstance(tests, list):
+        raise AgentError("The tester's answer has no list of tests.")
+    good = []
+    for test in tests:
+        try:
+            steps = [
+                {
+                    "files": {clean_name(k): v for k, v in (step.get("files") or {}).items()},
+                    "args": [str(a) for a in step.get("args") or []],
+                    "stdin": str(step.get("stdin") or ""),
+                    "stdout": str(step["stdout"]),
+                    "exit_code": int(step.get("exit_code", 0)),
+                }
+                for step in test["steps"]
+            ]
+            if not all(isinstance(v, str) for s in test["steps"] for v in (s.get("files") or {}).values()):
+                continue
+            name = str(test.get("name") or "unnamed")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        if steps and not any(entry in step["files"] for step in steps):
+            good.append({"name": name, "steps": steps, "passed": None, "rejected": None})
+    return good[:MAX_TESTS]
+
+
+def rejected_tests(changes, failing):
+    """Return {test index: reason} for the failed tests that the fixer calls wrong."""
+    rejected = {}
+    verdicts = changes.get("verdicts")
+    for verdict in verdicts if isinstance(verdicts, list) else []:
+        if isinstance(verdict, dict) and verdict.get("wrong") == "test":
+            number = verdict.get("test")
+            if isinstance(number, int) and number - 1 in failing:
+                rejected[number - 1] = str(verdict.get("working") or "no reason given")
+    return rejected
+
+
+def clean_name(name):
+    """Return a safe relative path with forward slashes, or raise ValueError."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Every generated file needs a name.")
+    text = name.strip().replace("\\", "/")
+    path = PurePosixPath(text)
+    if path.is_absolute() or ".." in path.parts or ":" in text or not path.parts:
+        raise ValueError(f"Unsafe file name: {name}")
+    return path.as_posix()
+
+
+def merge_code(code, changes):
+    """Apply an agent's answer on top of the current project, keeping untouched files."""
+    new_files = changes.get("files", [])
+    if not isinstance(new_files, list):
+        raise AgentError("The agent's answer has no list of files.")
+    files = {f["name"]: f["code"] for f in code["files"]}
+    for item in new_files:
+        if not isinstance(item, dict) or not isinstance(item.get("code"), str):
+            raise AgentError("The agent returned a file without code.")
+        files[clean_name(item.get("name"))] = item["code"]
+
+    run = changes.get("example_run", code.get("example_run"))
+    run = run if isinstance(run, dict) else {}
+    args = run.get("args") if isinstance(run.get("args"), list) else []
+    return {
+        "files": [{"name": name, "code": text} for name, text in files.items()],
+        "example_run": {"args": [str(a) for a in args], "stdin": str(run.get("stdin") or "")},
+    }
+
+
+def write_files(project_dir, code):
+    root = Path(project_dir).resolve()
+    for file in code["files"]:
+        path = (root / clean_name(file["name"])).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"Unsafe file name: {file['name']}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(file["code"], encoding="utf-8", newline="")

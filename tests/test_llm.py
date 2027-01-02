@@ -1,0 +1,87 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import AIMessage
+
+from agents.llm import LLM, AgentError, parse_json
+from orchestration.controller import CodeHiveController
+
+
+def llm_with(*texts):
+    """The real LLM class, with prepared replies instead of the network."""
+    llm = LLM(model="test-model")
+    llm.prompts = []
+    replies = iter(texts)
+
+    def invoke(messages):
+        llm.prompts.append(messages[0].content)
+        usage = {"input_tokens": 10, "output_tokens": 3, "total_tokens": 13}
+        return AIMessage(content=next(replies), usage_metadata=usage)
+
+    llm._client = SimpleNamespace(invoke=invoke)
+    return llm
+
+
+def test_code_fences_inside_generated_files_survive():
+    answer = '```json\n{"files": [{"name": "README.md", "code": "```bash\\npython main.py\\n```"}]}\n```'
+    assert parse_json(answer)["files"][0]["code"] == "```bash\npython main.py\n```"
+
+
+def test_json_that_is_not_an_object_is_rejected():
+    with pytest.raises(ValueError):
+        parse_json("[1, 2]")
+
+
+def test_bad_json_is_retried_and_every_call_is_counted():
+    llm = llm_with("not json", '{"ok": true}')
+    assert llm.ask_json("planner", "Say {word}", word="hi") == {"ok": True}
+    assert llm.usage() == {
+        "model": "test-model", "calls": 2, "input_tokens": 20, "output_tokens": 6,
+    }
+
+
+def test_repeated_bad_json_names_the_agent():
+    with pytest.raises(AgentError, match="coder"):
+        llm_with("nope", "nope").ask_json("coder", "Hi")
+
+
+def test_a_missing_key_gives_a_clear_error(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(AgentError, match="OPENAI_API_KEY"):
+        LLM().ask_json("planner", "Hi")
+
+
+def test_every_prompt_can_be_filled_in(tmp_path):
+    """Requests and code are full of braces, which must not be read as placeholders."""
+    request = 'Replace {{name}} and print {"a": 1}'
+    code = json.dumps({"files": [{"name": "main.py", "code": "print({1: 2})"}]})
+    fixed = json.dumps({"files": [{"name": "main.py", "code": "print({3: 4})"}]})
+    tests = json.dumps({"tests": [{"name": "t", "steps": [{"stdout": "{right}"}]}]})
+    better = json.dumps({"files": [{"name": "main.py", "code": "print({5: 6})"}]})
+    llm = llm_with('{"steps": ["x"]}', "{}", '{"files": []}', code, fixed, tests, better)
+    step = {"exit_code": 1, "timed_out": False, "stdout": "", "stderr": "KeyError: '{x}'"}
+    good = step | {"exit_code": 0}
+    runs = iter([
+        [[step]], [[good]], [[good], [good | {"stdout": "{wrong}"}]], [[good], [good | {"stdout": "{right}"}]],
+    ])
+    sandbox = SimpleNamespace(timeout=5, check=lambda: None, run=lambda *a: next(runs))
+    result = CodeHiveController(tmp_path, llm=llm, sandbox=sandbox, verbose=False).run(request)
+    assert result["execution"]["status"] == "passed"
+    assert len(llm.prompts) == 7
+    assert all(request in prompt and "JSON" in prompt for prompt in llm.prompts)
+    assert "KeyError: '{x}'" in llm.prompts[4] and "print({1: 2})" in llm.prompts[4]
+    assert "print(" not in llm.prompts[5]  # the tester doesn't see the program
+    assert "{right}" in llm.prompts[6] and "{wrong}" in llm.prompts[6]
+
+
+@pytest.mark.parametrize("reasoning, sent", [("low", {"reasoning_effort": "low"}), ("", {})])
+def test_what_is_sent_to_openai(monkeypatch, reasoning, sent):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value-not-a-key")
+    client = LLM(model="some-model", reasoning=reasoning)._get_client()
+    payload = client._get_request_payload([("user", "hi")])
+    assert payload.pop("messages") == [{"role": "user", "content": "hi"}]
+    payload.pop("stream", None)
+    assert payload == {
+        "model": "some-model", "response_format": {"type": "json_object"}, **sent,
+    }

@@ -1,66 +1,62 @@
-from dotenv import load_dotenv
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
-import json
+from agents.code_agent import OUTPUT_RULES
 
-
-load_dotenv()
-
-_llm = None
-
-
-def get_llm():
-    global _llm
-    if _llm is None:
-        _llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
-    return _llm
-
-prompt = ChatPromptTemplate.from_template("""
+PROMPT = """
 You are a senior Python debugger.
 
-Fix the generated project for this project type:
+This generated project failed its check. Project type:
 {project_type}
 
-STRICT RULES:
-- Return ONLY valid JSON
-- Fix ONLY necessary parts
-- Keep code simple and runnable
-- Do NOT add explanations
-- Preserve the correct entry file:
-  - app.py for Flask API and Streamlit App
-  - main.py for CLI Tool, Machine Learning Script, and General Python Project
-- Do not enable Flask debug mode or the reloader
-- Avoid circular imports
-- Keep requirements.txt minimal
+Fix only what is necessary to make it work and to meet the user's request. Return the
+files you changed, each with its full new content. Files you leave out stay as they are.
+If the program is right and only the example run was wrong, return a corrected
+"example_run" and an empty "files" list.
+""" + OUTPUT_RULES + """
+User request:
+{request}
 
-Format:
-{{
-  "files": [
-    {{
-      "name": "file.py",
-      "code": "fixed code"
-    }}
-  ]
-}}
-
-Code:
+Current project:
 {code}
 
-Error:
+What went wrong:
 {error}
-""")
+"""
+
+WRONG_ANSWERS_PROMPT = """
+You are a senior Python debugger.
+
+This generated program runs, but it fails some tests. The tests were written from the user's
+request by a tester who never saw the program. Testers make mistakes too, so a failed test doesn't
+prove that the program is wrong. The user's request decides.
+
+Start with "verdicts". For every failed test, work out from the request, rule by rule, what the
+program should print. Only then compare that with the test's answer and the program's output, and
+say which of the two is wrong:
+- "program": correct the cause in the program. Never write code for one particular test input.
+- "test": the test contradicts the request, or the request leaves the point open. Don't change the
+  program because of this test.
+
+Return the files you changed, each with its full new content. Files you leave out stay as they
+are. If only tests are wrong, return an empty "files" list.
+""" + OUTPUT_RULES + """
+Put this key before "files" in your answer:
+  "verdicts": [{{"test": 1, "working": "the rules and the calculation", "wrong": "program"}}]
+
+User request:
+{request}
+
+Current project:
+{code}
+
+Failed tests:
+{error}
+"""
 
 
-def run_fix_agent(code, error, project_type: str = "General Python Project"):
-    chain = prompt | get_llm()
-    response = chain.invoke(
-        {"code": json.dumps(code), "error": error, "project_type": project_type}
+def run_fix_agent(
+    llm, request, code, error, project_type, entry_file, packages, wrong_answers=False
+):
+    """Repair a program that stops with an error or, with wrong_answers, one that fails its tests."""
+    return llm.ask_json(
+        "fixer", WRONG_ANSWERS_PROMPT if wrong_answers else PROMPT, request=request, code=code, error=error, project_type=project_type,
+        entry_file=entry_file, packages=", ".join(packages),
     )
-
-    try:
-        content = response.content.strip()
-        content = content.replace("```json", "").replace("```", "").strip()
-        return json.loads(content)
-    except json.JSONDecodeError as exc:
-        preview = response.content[:500].replace("\n", " ")
-        raise ValueError(f"Fix agent returned invalid JSON: {preview}") from exc

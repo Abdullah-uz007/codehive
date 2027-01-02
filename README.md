@@ -1,82 +1,154 @@
 # CodeHive 🐝
 
-![Python](https://img.shields.io/badge/python-3.10+-blue?style=flat-square)
-![Streamlit](https://img.shields.io/badge/built%20with-Streamlit-ff4b4b?style=flat-square)
-![LangChain](https://img.shields.io/badge/agents-LangChain-1c1c1c?style=flat-square)
+[![CI](https://github.com/Abdullah-uz007/codehive/actions/workflows/ci.yml/badge.svg)](https://github.com/Abdullah-uz007/codehive/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 
-**AI-assisted Python project generator.** Describe what you want to build — CodeHive runs it through a multi-agent pipeline (Planner → Researcher → Architect → Coder → Fixer) and spits out a structured, runnable Python project.
+Describe a small Python project in plain words. AI agents plan and write it, and CodeHive runs it in a
+locked-down container. A tester agent checks its answers, and a fixer agent repairs what is wrong.
 
----
+It also comes with a benchmark that asks an uncomfortable question: **do five agents write better
+programs than one good prompt?**
 
-## What It Does
+## How it works
 
-Each run generates a timestamped project folder under `generated_projects/` and also refreshes `generated_code/` as a copy of the latest output.
+```mermaid
+flowchart LR
+    R[Your request] --> P[Planner] --> S[Researcher] --> A[Architect] --> C[Coder]
+    R -. "one-prompt mode" .-> C
+    C --> X{"Run in the<br/>Docker sandbox"}
+    X -- "error or timeout" --> F[Fixer]
+    X -- "it runs" --> Y{"Run the tests in<br/>the sandbox"}
+    R --> T["Tester<br/>(never sees the code)"] --> Y
+    Y -- "wrong answers" --> F
+    F -- "changed files,<br/>up to 3 attempts" --> X
+    Y -- "tests pass" --> D[Project folder]
+```
 
-You pick a project type before generation, and every agent adapts its output accordingly:
+- Every agent sees your original request, so details don't get lost on the way to the coder.
+- The coder also gives an example of how to run the program. The first check is whether that example
+  runs without an error.
+- For command-line tools and general projects, the tester then writes up to 8 tests from your request
+  alone. It never sees the program, so it can't copy the program's mistakes.
+- The tester can be wrong too. The fixer works out each failed test from your request and may reject
+  the test instead of changing the program. A change only stays when more of the other tests pass.
+- The fixer returns only the files it changed. The rest of the project stays as it was.
+- Each run creates a folder in `generated_projects/`. `generated_code/` is a copy of the latest one.
 
-- Flask API
-- Streamlit App
-- CLI Tool
-- Machine Learning Script
-- General Python Project
+| Project type | Passes the check when |
+|---|---|
+| CLI tool, general project | the example run ends with exit code 0 within 10 seconds, and the program passes every test that wasn't rejected |
+| Machine learning script | the example run ends with exit code 0 within 10 seconds |
+| Flask API | the server answers on port 5000 without a server error |
+| Streamlit app | the page loads without an exception |
 
----
+## Run it
 
-## Setup
+You need Python 3.12 or later, [Docker](https://docs.docker.com/get-docker/) and an OpenAI API key.
 
 ```bash
-# 1. Create and activate a virtual environment
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-
-# 2. Install dependencies
+git clone https://github.com/Abdullah-uz007/codehive.git
+cd codehive
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-# 3. Add your OpenAI API key
-cp .env.example .env
-# then open .env and fill in OPENAI_API_KEY
+docker build -t codehive-sandbox sandbox
+cp .env.example .env             # then add your OPENAI_API_KEY
+streamlit run ui.py              # or: python main.py
 ```
 
-**Run the UI:**
+The default model is `gpt-6-luna`. Set `CODEHIVE_MODEL` in `.env` to use another one.
+
+Without Docker, CodeHive still writes the project but marks it as **not checked**. It never runs
+generated code directly on your computer.
+
+## The sandbox
+
+Generated code is untrusted, so it runs in a container with:
+
+- no network, and none of your environment variables or API keys
+- a read-only system, 64 MB of temporary space, and no folder of your computer attached: it gets a copy
+  of the project's files
+- 512 MB of memory, one CPU, 128 processes and a time limit
+- an ordinary user without extra privileges
+
+Projects can use the standard library and the packages in
+[`sandbox/requirements.txt`](sandbox/requirements.txt). Nothing is installed at run time, so a package
+name that the model made up can't bring in someone else's code.
+
+## Benchmark
+
+There are 50 command-line tasks: 20 for tuning, [10 easy](benchmark/dev.toml) and
+[10 hard](benchmark/dev-hard.toml), and [30 held out](benchmark/test.toml) for the final measurement.
+Hidden tests run each program and compare its output, exit code and, where it matters, the files it
+leaves behind with fixed answers, so no model judges another model's work. A task only counts as
+solved when all its hidden tests pass, and no agent ever sees them.
+
+Each program is graded three times: as first written, after the fixer made it run, and after the
+tester and the fixer checked its answers. That shows what each step adds.
+
+### Results
+
+**Not measured yet.** This table will be filled from a saved run on the 30 held-out tasks.
+
+| Version | Tasks solved | 95% interval | Wrong, but passed its own check | Cost per task | Time per task |
+|---|--:|--:|--:|--:|--:|
+| One prompt | | | | | |
+| One prompt + fixer | | | | | |
+| One prompt + fixer + tests | | | | | |
+| Five agents, fixer off | | | | | |
+| Five agents | | | | | |
+| Five agents + tests | | | | | |
+
+"Five agents" are the planner, researcher, architect, coder and fixer.
+
+### Run it yourself
+
 ```bash
-streamlit run ui.py
+python -m benchmark.run --verify                # check the tasks, free
+python -m benchmark.run --split dev --limit 2   # a quick try
+python -m benchmark.run --split dev             # the easy tuning tasks
+python -m benchmark.run --split dev-hard        # the hard tuning tasks
+python -m benchmark.run --split test --runs 3   # the final measurement
 ```
 
-**Or use the CLI:**
+Everything except `--verify` uses your OpenAI credit and stops at about $1 unless you change
+`--max-cost`. Each run saves its table, every generated program and every fix attempt in
+`benchmark/results/`. With `--reuse FILE`, only the test step runs again, on the programs of a saved
+run. Runs with `--limit` or `--tasks` are marked as trials, and Git ignores them.
+
+## Where it falls short
+
+- **"Passed" doesn't mean it is right.** The same model writes the program and the tests, so it can
+  misread your request the same way twice. The benchmark counts how often that happens.
+- **Only what a program prints is tested**, along with its exit code. The tester doesn't check files
+  that a program writes, and it skips web apps and machine learning scripts.
+- **The benchmark covers small command-line programs only.** It says nothing about Flask, Streamlit or
+  machine learning projects, or about anything bigger.
+- **The tasks were drafted with AI help**, together with their expected answers and reference
+  solutions. Agreement between the two catches slips, but not a shared misreading of a task.
+- **30 tasks is a small test.** Differences of a few tasks can be luck, which is why the table has
+  intervals.
+- **A container is not a perfect wall.** It is enough for mistakes in generated code, not for running
+  code from someone who wants to attack you.
+
+## Tests
+
 ```bash
-python main.py
+pip install -r requirements-dev.txt
+pytest -n 4
 ```
 
----
+The tests use real containers and prepared model answers, so they need Docker but no API key. They
+cover the sandbox's main limits: network, secrets, file access, user, memory, processes, output and time.
+GitHub runs them on every pull request.
 
-## UI Dashboard
+## Project layout
 
-The Streamlit interface walks you through the full pipeline and shows:
-
-- Planner output
-- Research output
-- Architecture output
-- Generated files with code preview
-- Dependency install status
-- Runtime output
-- Fix attempts (if any)
-- Generated project folder contents
-
----
-
-## Dependency Installation
-
-By default, CodeHive **does not** install the generated project's dependencies into your environment. This is intentional — it keeps things clean.
-
-**In the UI:** Toggle "Install generated dependencies" to have CodeHive create a `.venv` inside the generated project folder and install its requirements there.
-
-**In the CLI:**
-```bash
-$env:CODEHIVE_AUTO_INSTALL = "1"  # Windows PowerShell
-export CODEHIVE_AUTO_INSTALL=1    # macOS/Linux
 ```
-
----
-
-## Agent Pipeline
+agents/           the prompts of the six agents, and one shared model client
+orchestration/    the pipeline (controller.py) and the container runner (sandbox.py)
+sandbox/          the Docker image that generated projects run in
+benchmark/        tasks, hidden tests, reference solutions and the runner
+ui.py, main.py    Streamlit and command-line interfaces
+```

@@ -1,170 +1,111 @@
 import json
-import os
-from pathlib import Path
+import shlex
 
 import streamlit as st
 
-from orchestration.controller import CodeHiveController, PROJECT_TYPES
+from orchestration.controller import DEFAULT_TYPE, PROJECT_TYPES, CodeHiveController
+
+STRATEGY_NAMES = {"agents": "Five agents", "single": "One prompt"}
+
+st.set_page_config(page_title="CodeHive", page_icon="🐝", layout="wide")
+st.title("CodeHive")
+st.caption("Describe a small Python project. CodeHive writes it, runs it in a sandbox and repairs it.")
 
 
-st.set_page_config(page_title="CodeHive AI Dev System", layout="wide")
-st.title("CodeHive AI Dev Engine")
-
-
-def get_controller():
-    if "controller" not in st.session_state:
-        st.session_state.controller = CodeHiveController()
-    return st.session_state.controller
-
-
-def render_json(title, value):
-    with st.expander(title, expanded=False):
-        st.json(value or {})
-
-
-def render_status(label, result):
-    result = result or {}
-    status = result.get("status", "unknown")
-    if status in {"running", "installed", "created", "exists"}:
-        st.success(f"{label}: {status}")
-    elif status == "skipped":
-        st.info(f"{label}: {status}")
-    elif status == "error":
-        st.error(f"{label}: {status}")
+def show_status(result):
+    execution = result["execution"]
+    fixes = len(result["fix_attempts"])
+    tests = [t for t in result["tests"] if not t["rejected"]]
+    if execution["status"] == "passed":
+        checked = f"ran and passed {len(tests)} test(s)" if tests else "ran without errors"
+        st.success(f"The project {checked} after {fixes} fix attempt(s).")
+    elif execution["status"] == "failed":
+        st.error(f"The project failed its check after {fixes} fix attempt(s).")
     else:
-        st.warning(f"{label}: {status}")
-
-    details = result.get("error") or result.get("reason")
-    if details:
-        st.code(details, language="text")
+        st.warning("The project was generated but not checked.")
+    if execution.get("error"):
+        st.code(execution["error"], language="text")
 
 
-def render_generated_files(run_result):
-    code = run_result.get("code") or {}
-    files = code.get("files", [])
-    st.subheader("Generated Files")
-    if not files:
-        st.info("No files generated yet.")
-        return
-
-    for generated_file in files:
-        with st.expander(generated_file["name"], expanded=False):
-            language = "python" if generated_file["name"].endswith(".py") else "text"
-            st.code(generated_file["code"], language=language)
+def show_files(code):
+    for file in code["files"]:
+        with st.expander(file["name"], expanded=file["name"] in ("main.py", "app.py")):
+            language = "python" if file["name"].endswith(".py") else "text"
+            st.code(file["code"], language=language)
 
 
-def render_project_browser(project_dir):
-    st.subheader("Project Files")
-    path = Path(project_dir) if project_dir else Path("generated_code")
-    if not path.exists():
-        st.info("No generated project folder found.")
-        return
+def show_check(result):
+    if result["project_type"] not in ("Flask API", "Streamlit App"):
+        run = result["code"]["example_run"]
+        st.write("Example run")
+        st.code(shlex.join(["python", "main.py", *run["args"]]), language="bash")
+        if run["stdin"]:
+            st.write("Typed input")
+            st.code(run["stdin"], language="text")
+    if result["execution"].get("stdout"):
+        st.write("Output")
+        st.code(result["execution"]["stdout"], language="text")
+    if result["tests"]:
+        st.write("Tests written from your request")
+        st.caption("The tester never sees the program. Its tests can be wrong, so the fixer can reject them.")
+    for number, test in enumerate(result["tests"], 1):
+        status = "rejected" if test["rejected"] else "passed" if test["passed"] else "failed"
+        with st.expander(f"Test {number}: {test['name']} ({status})"):
+            if test["rejected"]:
+                st.write("Why the fixer rejected it")
+                st.code(test["rejected"], language="text")
+            st.json(test["steps"])
+    for attempt in result["fix_attempts"]:
+        with st.expander(f"Fix attempt {attempt['number']}: {attempt['status']}"):
+            st.write("What the fixer was told")
+            st.code(attempt["input_error"], language="text")
+            if attempt.get("error"):
+                st.write(attempt["error"])
 
-    st.caption(str(path))
-    for root, dirs, files in os.walk(path):
-        dirs[:] = [d for d in dirs if d not in {".venv", "__pycache__"}]
-        for filename in files:
-            file_path = Path(root) / filename
-            if "__pycache__" in file_path.parts or file_path.suffix == ".pyc":
-                continue
-            relative = file_path.relative_to(path)
-            with st.expander(str(relative), expanded=False):
-                try:
-                    language = "python" if file_path.suffix == ".py" else "text"
-                    st.code(file_path.read_text(encoding="utf-8"), language=language)
-                except UnicodeDecodeError:
-                    st.info("Binary or non-UTF-8 file")
-
-
-controller = get_controller()
-
-if "last_result" not in st.session_state:
-    st.session_state.last_result = None
-
-if "last_error" not in st.session_state:
-    st.session_state.last_error = None
 
 with st.sidebar:
-    st.header("Build Settings")
-    project_type = st.selectbox("Project type", PROJECT_TYPES, index=0)
-    auto_install = st.checkbox(
-        "Install generated dependencies",
-        value=os.getenv("CODEHIVE_AUTO_INSTALL", "0") == "1",
+    st.header("Settings")
+    project_type = st.selectbox(
+        "Project type", PROJECT_TYPES, index=PROJECT_TYPES.index(DEFAULT_TYPE)
     )
-    os.environ["CODEHIVE_AUTO_INSTALL"] = "1" if auto_install else "0"
+    strategy = st.radio("Written by", list(STRATEGY_NAMES), format_func=STRATEGY_NAMES.get)
+    st.caption("Generated code only runs in a Docker container without internet access.")
 
-    if auto_install:
-        st.caption("Dependencies install inside each generated project's .venv.")
+request = st.text_area("What should it build?", height=130)
+
+if st.button("Build it", type="primary"):
+    st.session_state.result = st.session_state.error = None
+    if not request.strip():
+        st.session_state.error = "Describe the project first."
     else:
-        st.caption("Dependency install is skipped unless this is enabled.")
-
-    if st.button("Stop Running Project"):
-        controller.stop_process()
-        st.success("Server stopped")
-
-user_input = st.text_area("Enter your request", height=130)
-
-run_btn = st.button("Run AI Pipeline", type="primary")
-
-if run_btn:
-    if not user_input.strip():
-        st.warning("Enter a request first.")
-    else:
-        st.session_state.last_error = None
-        with st.spinner("Running AI pipeline..."):
+        with st.spinner("Writing and checking the project..."):
             try:
-                st.session_state.last_result = controller.run(
-                    user_input.strip(),
-                    project_type=project_type,
+                st.session_state.result = CodeHiveController().run(
+                    request.strip(), project_type, strategy
                 )
-                st.success("Pipeline completed")
             except Exception as exc:
-                st.session_state.last_error = str(exc)
-                st.error(f"Pipeline failed: {exc}")
+                st.session_state.error = f"CodeHive stopped: {exc}"
 
-if st.session_state.last_error:
-    st.error(st.session_state.last_error)
+if st.session_state.get("error"):
+    st.error(st.session_state.error)
 
-run_result = st.session_state.last_result
-
-st.subheader("Server Status")
-if controller.process and controller.process.poll() is None:
-    st.success(f"Running at PID: {controller.process.pid}")
-    st.info("http://127.0.0.1:5000")
-else:
-    st.warning("Server not running")
-
-if run_result:
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Project Type", run_result.get("project_type", "Unknown"))
-    c2.metric("Generated Files", len((run_result.get("code") or {}).get("files", [])))
-    c3.metric("Fix Attempts", len(run_result.get("fix_attempts") or []))
-
-    st.caption(f"Project folder: {run_result.get('project_dir')}")
-
-    tabs = st.tabs(["Pipeline", "Files", "Execution", "Raw"])
-
-    with tabs[0]:
-        render_json("Planner Output", run_result.get("plan"))
-        render_json("Research Output", run_result.get("research"))
-        render_json("Architecture Output", run_result.get("architecture"))
-
-    with tabs[1]:
-        render_generated_files(run_result)
-        render_project_browser(run_result.get("project_dir"))
-
-    with tabs[2]:
-        render_status("Dependency install", run_result.get("install"))
-        render_status("Execution", run_result.get("execution"))
-
-        fix_attempts = run_result.get("fix_attempts") or []
-        if fix_attempts:
-            st.subheader("Fix Attempts")
-            for attempt in fix_attempts:
-                with st.expander(f"Attempt {attempt.get('number')} - {attempt.get('status')}"):
-                    st.json(attempt)
-
-    with tabs[3]:
-        st.code(json.dumps(run_result, indent=2), language="json")
-else:
-    st.info("Choose a project type, enter a request, and run the pipeline.")
+result = st.session_state.get("result")
+if result:
+    show_status(result)
+    usage = result["usage"]
+    st.caption(
+        f"{result['project_dir']} · {usage['model']} · {usage['calls']} model calls · "
+        f"{usage['input_tokens'] + usage['output_tokens']:,} tokens"
+    )
+    files, check, agents, raw = st.tabs(["Files", "Check and fixes", "Agents", "Raw"])
+    with files:
+        show_files(result["code"])
+    with check:
+        show_check(result)
+    with agents:
+        for name in ("plan", "research", "architecture"):
+            if result[name] is not None:
+                st.subheader(name.capitalize())
+                st.json(result[name])
+    with raw:
+        st.code(json.dumps(result, indent=2), language="json")
