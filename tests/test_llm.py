@@ -1,4 +1,6 @@
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -46,6 +48,44 @@ def test_repeated_bad_json_names_the_agent():
         llm_with("nope", "nope").ask_json("coder", "Hi")
 
 
+def test_an_answer_that_never_ends_is_cut_off_and_explained(monkeypatch):
+    """The real client talks to a local stand-in for OpenAI, because it has its own error for this."""
+    asked = []
+
+    class StuckModel(BaseHTTPRequestHandler):
+        def do_POST(self):
+            asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            message = {"role": "assistant", "content": '{"files": [], "example_run": {"stdin": "AAAAAAAA'}
+            body = json.dumps({
+                "id": "1", "object": "chat.completion", "created": 1, "model": "some-model",
+                "choices": [{"index": 0, "finish_reason": "length", "message": message}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 12_000, "total_tokens": 12_010},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), StuckModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OPENAI_API_KEY", "test-value-not-a-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    llm = LLM(model="some-model")
+    try:
+        with pytest.raises(AgentError, match="coder.*longer than 12,000 tokens"):
+            llm.ask_json("coder", "Hi")
+    finally:
+        server.shutdown()
+    assert [request["max_completion_tokens"] for request in asked] == [12_000, 12_000]
+    assert llm.usage() == {
+        "model": "some-model", "calls": 2, "input_tokens": 20, "output_tokens": 24_000,
+    }
+
+
 def test_a_missing_key_gives_a_clear_error(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(AgentError, match="OPENAI_API_KEY"):
@@ -84,5 +124,6 @@ def test_what_is_sent_to_openai(monkeypatch, reasoning, sent):
     assert payload.pop("messages") == [{"role": "user", "content": "hi"}]
     payload.pop("stream", None)
     assert payload == {
-        "model": "some-model", "response_format": {"type": "json_object"}, **sent,
+        "model": "some-model", "response_format": {"type": "json_object"},
+        "max_completion_tokens": 12_000, **sent,
     }

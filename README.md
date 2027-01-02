@@ -159,7 +159,8 @@ Of the 180 programs, 47 were wrong at the end, or never came:
   task says that this text keeps its spaces.
 - **Rules get made up.** One program in `family-tree` answers only questions that end with a question mark. The task
   has none.
-- **One answer never ended**, as described in rule 5. That makes three programs that don't exist.
+- **One answer never ended**, as described in rule 5. That makes three programs that don't exist. Since the
+  measurement, CodeHive cuts an answer off at 12,000 tokens, about three times the longest normal one, and says so.
 
 **Two tasks can be read in two ways** (rule 3). In `config-layers`, "print only the first one" is about errors, and
 four of six programs also printed the settings before the error. In `patch-apply`, the description puts a colon
