@@ -66,7 +66,8 @@ def test_every_prompt_can_be_filled_in(tmp_path):
         [[step]], [[good]], [[good], [good | {"stdout": "{wrong}"}]], [[good], [good | {"stdout": "{right}"}]],
     ])
     sandbox = SimpleNamespace(timeout=5, check=lambda: None, run=lambda *a: next(runs))
-    result = CodeHiveController(tmp_path, llm=llm, sandbox=sandbox, verbose=False).run(request)
+    controller = CodeHiveController(tmp_path, llm=llm, sandbox=sandbox, verbose=False)
+    result = controller.run(request, strategy="agents")
     assert result["execution"]["status"] == "passed"
     assert len(llm.prompts) == 7
     assert all(request in prompt and "JSON" in prompt for prompt in llm.prompts)

@@ -4,8 +4,9 @@
 ![Python](https://img.shields.io/badge/python-3.12+-blue?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 
-Describe a small Python project in plain words. AI agents plan and write it, and CodeHive runs it in a
-locked-down container. A tester agent checks its answers, and a fixer agent repairs what is wrong.
+Describe a small Python project in plain words. An AI agent writes it, and CodeHive runs it in a locked-down
+container. A tester agent checks its answers, and a fixer agent repairs what is wrong. If you like, three more
+agents plan the project first.
 
 It also comes with a benchmark that asks an uncomfortable question: **do five agents write better
 programs than one good prompt?**
@@ -18,8 +19,8 @@ rate from 63% to 73% and didn't break a single correct program. [See the results
 
 ```mermaid
 flowchart LR
-    R[Your request] --> P[Planner] --> S[Researcher] --> A[Architect] --> C[Coder]
-    R -. "one-prompt mode" .-> C
+    R[Your request] --> C[Coder]
+    R -. "five-agent mode" .-> P[Planner] -.-> S[Researcher] -.-> A[Architect] -.-> C
     C --> X{"Run in the<br/>Docker sandbox"}
     X -- "error or timeout" --> F[Fixer]
     X -- "it runs" --> Y{"Run the tests in<br/>the sandbox"}

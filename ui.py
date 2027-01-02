@@ -5,7 +5,7 @@ import streamlit as st
 
 from orchestration.controller import DEFAULT_TYPE, PROJECT_TYPES, CodeHiveController
 
-STRATEGY_NAMES = {"agents": "Five agents", "single": "One prompt"}
+STRATEGY_NAMES = {"single": "One prompt", "agents": "Five agents"}  # the first one is preselected
 
 st.set_page_config(page_title="CodeHive", page_icon="🐝", layout="wide")
 st.title("CodeHive")

@@ -63,6 +63,11 @@ def test_written_tests_are_shown_with_their_status(monkeypatch):
     assert "Test 1: adds (passed)" in labels and "Test 2: odd (rejected)" in labels
 
 
+def test_one_prompt_is_preselected(monkeypatch):
+    app = press_run(monkeypatch, error=RuntimeError("stop here"))
+    assert app.radio[0].value == "single"
+
+
 def test_errors_are_readable(monkeypatch):
     app = press_run(monkeypatch, error=RuntimeError("OPENAI_API_KEY is not set."))
     assert "OPENAI_API_KEY is not set." in app.error[0].value
