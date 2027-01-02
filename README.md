@@ -62,6 +62,8 @@ cp .env.example .env             # then add your OPENAI_API_KEY
 streamlit run ui.py              # or: python main.py
 ```
 
+One prompt writes the program. On the web page, you can switch to five agents in the sidebar.
+
 The default model is `gpt-6-luna`. Set `CODEHIVE_MODEL` in `.env` to use another one.
 
 Without Docker, CodeHive still writes the project but marks it as **not checked**. It never runs
@@ -114,6 +116,9 @@ One case was missing, so a fifth rule was added after 130 of the 180 programs:
    two runs. The benchmark took that for a connection problem and stopped. The third run wasn't tried,
    because each of these requests can cost up to 128,000 tokens. One extra request outside the
    measurement showed the cause. CodeHive itself didn't change during the measurement.
+
+In rule 1, "no model" means the one inside CodeHive. An AI assistant wrote the tasks, as explained in
+[Where it falls short](#where-it-falls-short).
 
 ### Results
 
